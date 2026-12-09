@@ -1,17 +1,16 @@
 {
-  "name": "crm-backend",
+  "name": "lead-crm-backend",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
+  "private": true,
+  "main": "server.js",
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node server.js", "migrate": "node migrate.js" },
   "dependencies": {
-    "cors": "^2.8.6",
-    "express": "^5.3.0"
+    "cors": "^2.8.5",
+    "dotenv": "^17.0.0",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.0.0",
+    "helmet": "^8.0.0",
+    "mongodb": "^6.0.0"
   }
 }

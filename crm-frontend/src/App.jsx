@@ -682,7 +682,7 @@ function AuthScreen({ hasUsers, serverError, onRetry, onAuthed }) {
                     <input type="email" className={`${inputCls} pl-10`} value={form.email} onChange={set('email')} placeholder="you@company.com" required autoFocus={!setup} />
                   </div>
                 </Field>
-                <Field label="Password" hint={setup ? 'At least 6 characters' : undefined}>
+                <Field label="Password" hint={setup ? 'At least 8 characters' : undefined}>
                   <div className="relative">
                     <Icon name="lock" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                     <input type={show ? 'text' : 'password'} className={`${inputCls} px-10`} value={form.password} onChange={set('password')} placeholder="••••••••" required />
@@ -2368,7 +2368,8 @@ function Settings({ user }) {
     e.preventDefault();
     if (pw.newPassword !== pw.confirm) return notify.error('New passwords do not match');
     try {
-      await api('/auth/change-password', { method: 'POST', body: { currentPassword: pw.currentPassword, newPassword: pw.newPassword } });
+      const data = await api('/auth/change-password', { method: 'POST', body: { currentPassword: pw.currentPassword, newPassword: pw.newPassword } });
+      setAuthToken(data.token);
       notify.success('Password changed');
       setPw({ currentPassword: '', newPassword: '', confirm: '' });
     } catch (err) {
