@@ -28,6 +28,7 @@ const PORT = process.env.PORT || 5000;
 app.set('trust proxy', 1); // real client IP behind the hosting proxy
 app.use(helmet());
 app.use(cors({ origin: CLIENT_URL.split(',').map((s) => s.trim().replace(/\/$/, '')) }));
+app.use('/api/auth/import', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30 }), express.json({ limit: '10mb' }));
 app.use(express.json({ limit: '100kb' }));
 app.use((req, res, next) => {
   if (!req.body || typeof req.body !== 'object') req.body = {};
@@ -150,6 +151,17 @@ async function loadDB() {
   return db;
 }
 
+// Keeps a copy in the database before data is deleted or replaced
+const backupData = (db, user) =>
+  mongo.collection('backups').insertOne({
+    createdAt: nowISO(),
+    by: user.email,
+    leads: db.leads,
+    vouchers: db.vouchers,
+    accounts: db.accounts,
+    counters: db.counters,
+  });
+
 // Writes only what changed since loadDB()
 async function saveDB(db) {
   await mongo.collection('meta').updateOne({ _id: 'counters' }, { $set: { values: db.counters } }, { upsert: true });
@@ -163,7 +175,7 @@ async function saveDB(db) {
         ops.push({ replaceOne: { filter: { _id: d.id }, replacement: toDoc(d), upsert: true } });
       }
     }
-    for (const id of old.keys()) if (!ids.has(id)) ops.push({ deleteOne: { filter: { _id: id } } });
+    for (const id of old.keys()) if (!ids.has(id)) ops.unshift({ deleteOne: { filter: { _id: id } } });
     if (ops.length) await mongo.collection(name).bulkWrite(ops);
   }
 }
@@ -406,6 +418,66 @@ app.delete('/api/auth/users/:id', requireAdmin, wrap(async (req, res) => {
   res.json({ success: true });
 }));
 
+/* ------------------------------ Export / Import ---------------------------- */
+
+// Admin only. Users and passwords are never part of the file.
+app.get('/api/auth/export', requireAdmin, wrap(async (req, res) => {
+  const { leads, vouchers, accounts, counters } = await loadDB();
+  res.json({ exportedAt: nowISO(), leads, vouchers, accounts, counters });
+}));
+
+// Checks the whole file before anything is changed
+function readBackup(data) {
+  const bad = (msg) => {
+    throw new Error(`Invalid backup file: ${msg}`);
+  };
+  const list = (name) => {
+    const items = data?.[name];
+    if (!Array.isArray(items)) bad(`"${name}" is missing`);
+    const ids = new Set();
+    return items.map((item) => {
+      if (!item || typeof item.id !== 'string' || !item.id || ids.has(item.id)) bad(`bad or repeated id in "${name}"`);
+      ids.add(item.id);
+      const { _id, ...rest } = item;
+      return rest;
+    });
+  };
+  const accounts = list('accounts');
+  const leads = list('leads');
+  const vouchers = list('vouchers');
+
+  const accountIds = new Set(accounts.map((a) => a.id));
+  if (!['acc-cash', 'acc-bank', 'acc-ar', 'acc-sales'].every((id) => accountIds.has(id))) bad('system accounts are missing');
+  if (!accounts.every((a) => typeof a.name === 'string' && ACCOUNT_TYPES.includes(a.type))) bad('wrong account');
+  if (!leads.every((l) => typeof l.name === 'string' && l.createdAt && [l.services, l.payments, l.followUps].every(Array.isArray)))
+    bad('wrong lead');
+
+  const numbers = new Set();
+  const counters = { credit: 0, debit: 0, journal: 0 };
+  vouchers.forEach((v) => {
+    if (!VOUCHER_PREFIX[v.type] || !isYMD(v.date) || typeof v.voucherNo !== 'string' || numbers.has(v.voucherNo)) bad('wrong voucher');
+    numbers.add(v.voucherNo);
+    if (!Array.isArray(v.lines) || !v.lines.every((l) => l && accountIds.has(l.accountId))) bad(`wrong lines in ${v.voucherNo}`);
+    const dr = r2(v.lines.reduce((s, l) => s + num(l.debit), 0));
+    const cr = r2(v.lines.reduce((s, l) => s + num(l.credit), 0));
+    if (dr !== cr) bad(`${v.voucherNo} is not balanced`);
+    counters[v.type] = Math.max(counters[v.type], num(v.voucherNo.split('-')[1]), num(data.counters?.[v.type]));
+  });
+  return { accounts, leads, vouchers, counters };
+}
+
+// Admin only. Replaces leads, vouchers and accounts with the file. Users stay.
+app.post('/api/auth/import', requireAdmin, wrap(async (req, res) => {
+  const db = await loadDB();
+  const user = db.users.find((u) => u.id === req.user.id);
+  if (!verifyPassword(req.body.password || '', user.passwordHash)) throw new Error('Password is incorrect');
+  const incoming = readBackup(req.body.data);
+  await backupData(db, user);
+  Object.assign(db, incoming);
+  await saveDB(db);
+  res.json({ success: true, leads: db.leads.length, vouchers: db.vouchers.length });
+}));
+
 /* ------------------------------- Reset data -------------------------------- */
 
 // Admin only. Clears leads, vouchers and opening balances. Users and accounts stay.
@@ -414,15 +486,7 @@ app.post('/api/auth/reset-data', requireAdmin, wrap(async (req, res) => {
   const user = db.users.find((u) => u.id === req.user.id);
   if (!verifyPassword(req.body.password || '', user.passwordHash)) throw new Error('Password is incorrect');
   if (req.body.confirm !== 'RESET') throw new Error('Type RESET to confirm');
-  // keep a copy in the database before anything is deleted
-  await mongo.collection('backups').insertOne({
-    createdAt: nowISO(),
-    by: user.email,
-    leads: db.leads,
-    vouchers: db.vouchers,
-    accounts: db.accounts,
-    counters: db.counters,
-  });
+  await backupData(db, user);
   db.leads = [];
   db.vouchers = [];
   db.accounts.forEach((a) => (a.opening = 0));

@@ -149,10 +149,18 @@ if (typeof document !== 'undefined' && !document.getElementById('crm-font')) {
   document.head.appendChild(link);
 }
 
+const LOGO = 'data:image/png;base64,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';
+
+function Logo({ className = 'h-10 w-10' }) {
+  return <img src={LOGO} alt="Delta Tech Bridge" className={`shrink-0 rounded-xl ring-1 ring-white/15 ${className}`} />;
+}
+
 function GlobalStyles() {
   return (
     <style>{`
-      body{font-family:'Inter',ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;-webkit-font-smoothing:antialiased;background:#f8fafc}
+      /* Delta Tech Bridge brand colours */
+      :root{--color-indigo-50:#fbf7ea;--color-indigo-100:#f6edd2;--color-indigo-200:#ecdcaa;--color-indigo-300:#e0c57c;--color-indigo-400:#d6b25f;--color-indigo-500:#cfa54f;--color-indigo-600:#1b2a4a;--color-indigo-700:#142038;--color-indigo-800:#111b31;--color-indigo-900:#0d1426;--color-indigo-950:#0d1426;--color-violet-50:#fbf7ea;--color-violet-100:#f6edd2;--color-violet-200:#ecdcaa;--color-violet-300:#e0c57c;--color-violet-400:#d6b25f;--color-violet-500:#cfa54f;--color-violet-600:#1b2a4a;--color-violet-700:#142038;--color-violet-800:#111b31;--color-violet-900:#0d1426;--color-violet-950:#0d1426;--color-slate-50:#f9f7f1;--color-slate-900:#0d1426;}
+      body{font-family:'Inter',ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;-webkit-font-smoothing:antialiased;background:#f9f7f1}
       @keyframes crmFade{from{opacity:0}to{opacity:1}}
       @keyframes crmPop{from{opacity:0;transform:translateY(14px) scale(.98)}to{opacity:1;transform:none}}
       @keyframes crmSlide{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:none}}
@@ -615,10 +623,11 @@ function AuthScreen({ hasUsers, serverError, onRetry, onAuthed }) {
         <div className="absolute -right-24 -top-24 h-80 w-80 rounded-full bg-violet-500/30 blur-3xl" />
         <div className="absolute -bottom-32 -left-20 h-96 w-96 rounded-full bg-indigo-500/30 blur-3xl" />
         <div className="relative flex items-center gap-3">
-          <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white/10 ring-1 ring-white/20 backdrop-blur">
-            <Icon name="trend" className="h-6 w-6" />
+          <Logo className="h-14 w-14" />
+          <span className="leading-tight">
+            <span className="block text-lg font-bold tracking-tight">Delta Tech Bridge</span>
+            <span className="block text-xs font-semibold uppercase tracking-widest text-[#cfa54f]">Lead CRM</span>
           </span>
-          <span className="text-xl font-bold tracking-tight">Delta Tech Bridge Lead CRM</span>
         </div>
         <div className="relative">
           <h1 className="text-4xl font-extrabold leading-tight tracking-tight">
@@ -649,10 +658,11 @@ function AuthScreen({ hasUsers, serverError, onRetry, onAuthed }) {
       <div className="flex items-center justify-center bg-slate-50 p-6 sm:p-12">
         <div className="anim-pop w-full max-w-md">
           <div className="mb-8 flex items-center gap-3 lg:hidden">
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white">
-              <Icon name="trend" className="h-5 w-5" />
-            </span>
-            <span className="text-lg font-bold text-slate-900">Delta Tech Bridge Lead CRM</span>
+            <Logo className="h-11 w-11" />
+            <span className="leading-tight">
+            <span className="block text-base font-bold text-slate-900">Delta Tech Bridge</span>
+            <span className="block text-xs font-semibold uppercase tracking-widest text-[#cfa54f]">Lead CRM</span>
+          </span>
           </div>
 
           {serverError ? (
@@ -2416,6 +2426,48 @@ function Settings({ user }) {
     setResetting(false);
   };
 
+  const [importFile, setImportFile] = useState(null);
+  const [importPassword, setImportPassword] = useState('');
+  const [importing, setImporting] = useState(false);
+
+  const exportData = async () => {
+    try {
+      const data = await api('/auth/export');
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `delta-tech-crm-backup-${todayInput()}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+      notify.success('Backup downloaded');
+    } catch (err) {
+      fail(err);
+    }
+  };
+
+  const importData = async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    let data;
+    try {
+      data = JSON.parse(await importFile.text());
+    } catch {
+      return notify.error('This is not a valid JSON file');
+    }
+    if (!(await askConfirm('Current leads, vouchers and accounts will be replaced with the file.', { title: 'Import data?', confirmText: 'Import' }))) return;
+    setImporting(true);
+    try {
+      const done = await api('/auth/import', { method: 'POST', body: { password: importPassword, data } });
+      notify.success(`Imported ${done.leads} leads and ${done.vouchers} vouchers`);
+      setImportFile(null);
+      setImportPassword('');
+      form.reset();
+    } catch (err) {
+      fail(err);
+    }
+    setImporting(false);
+  };
+
   const addMember = async (e) => {
     e.preventDefault();
     try {
@@ -2511,6 +2563,27 @@ function Settings({ user }) {
 
       {isAdmin && (
         <div className={`${cardCls} p-6`}>
+          <SubHeading>Export and import</SubHeading>
+          <p className="mb-4 text-sm text-slate-500">Download a backup of all leads, vouchers and accounts, or restore one.</p>
+          <button type="button" className={btnPrimary} onClick={exportData}>
+            Export data
+          </button>
+          <form onSubmit={importData} className="mt-5 space-y-3 border-t border-slate-200 pt-5">
+            <Field label="Backup file (.json)">
+              <input type="file" accept=".json,application/json" className={inputCls} onChange={(e) => setImportFile(e.target.files[0] || null)} required />
+            </Field>
+            <Field label="Your password">
+              <input type="password" className={inputCls} value={importPassword} onChange={(e) => setImportPassword(e.target.value)} required />
+            </Field>
+            <button className={btnPrimary} disabled={importing || !importFile}>
+              {importing ? 'Importing...' : 'Import data'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {isAdmin && (
+        <div className={`${cardCls} p-6`}>
           <SubHeading>Reset data</SubHeading>
           <p className="mb-4 text-sm text-slate-500">
             Deletes all leads, payments, vouchers and opening balances. Users and the chart of accounts are kept.
@@ -2560,10 +2633,11 @@ function Shell({ user, onLogout }) {
       {/* Desktop sidebar */}
       <aside className="fixed inset-y-0 left-0 hidden w-64 flex-col bg-gradient-to-b from-slate-900 via-slate-900 to-indigo-950 p-4 md:flex">
         <div className="mb-8 flex items-center gap-3 px-2 pt-2">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-500 text-white shadow-lg shadow-indigo-500/30">
-            <Icon name="trend" className="h-5 w-5" />
+          <Logo className="h-11 w-11" />
+          <span className="leading-tight">
+            <span className="block text-sm font-extrabold tracking-tight text-white">Delta Tech Bridge</span>
+            <span className="block text-xs font-semibold uppercase tracking-widest text-[#cfa54f]">Lead CRM</span>
           </span>
-          <span className="text-lg font-extrabold tracking-tight text-white">Delta Tech Bridge Lead CRM</span>
         </div>
 
         <nav className="space-y-1">
@@ -2598,10 +2672,11 @@ function Shell({ user, onLogout }) {
       {/* Mobile top bar */}
       <header className="sticky top-0 z-30 flex items-center justify-between bg-slate-900/95 px-4 py-3 backdrop-blur md:hidden">
         <div className="flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-500 text-white">
-            <Icon name="trend" className="h-4 w-4" />
+          <Logo className="h-9 w-9" />
+          <span className="leading-tight">
+            <span className="block text-sm font-extrabold text-white">Delta Tech Bridge</span>
+            <span className="block text-xs font-semibold uppercase tracking-widest text-[#cfa54f]">Lead CRM</span>
           </span>
-          <span className="font-extrabold text-white">Delta Tech Bridge Lead CRM</span>
         </div>
         <button onClick={logout} className="flex items-center gap-2 rounded-lg px-2 py-1 text-slate-300">
           <Avatar name={user.name} size="sm" />
@@ -2664,6 +2739,14 @@ export default function App() {
       setServerError(true);
     }
     setBooting(false);
+  }, []);
+
+  useEffect(() => {
+    document.title = 'Delta Tech Bridge Lead CRM';
+    const icon = document.querySelector("link[rel='icon']") || document.head.appendChild(document.createElement('link'));
+    icon.rel = 'icon';
+    icon.type = 'image/png';
+    icon.href = LOGO;
   }, []);
 
   useEffect(() => {
