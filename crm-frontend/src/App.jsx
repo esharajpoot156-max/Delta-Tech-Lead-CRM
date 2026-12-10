@@ -1,5 +1,5 @@
 /**
- * Lead CRM + Accounting - Frontend (single file)
+ * Delta Tech Bridge Lead CRM + Accounting - Frontend (single file)
  * React + Tailwind CSS (v4). Talks to server.js (http://localhost:5000/api)
  *
  * Login:   first run -> "Create admin account", afterwards normal login
@@ -542,12 +542,20 @@ function SubHeading({ children }) {
 }
 
 // Dropdown of accounts, grouped by type
-function AccountSelect({ accounts, value, onChange, exclude, placeholder = 'Select account', className = '' }) {
+// Accounts allowed in each voucher type (journal has no restriction)
+const allowedLine = (type, a) =>
+  type === 'credit'
+    ? a.type !== 'expense' && a.id !== 'acc-drawings'
+    : type === 'debit'
+      ? a.type !== 'income' && a.id !== 'acc-capital'
+      : true;
+
+function AccountSelect({ accounts, value, onChange, exclude, voucherType, placeholder = 'Select account', className = '' }) {
   return (
     <select className={`${inputCls} ${className}`} value={value} onChange={(e) => onChange(e.target.value)}>
       <option value="">{placeholder}</option>
       {ACC_TYPES.map((t) => {
-        const list = accounts.filter((a) => a.type === t && a.id !== exclude);
+        const list = accounts.filter((a) => a.type === t && a.id !== exclude && allowedLine(voucherType, a));
         if (!list.length) return null;
         return (
           <optgroup key={t} label={cap(t)}>
@@ -610,7 +618,7 @@ function AuthScreen({ hasUsers, serverError, onRetry, onAuthed }) {
           <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white/10 ring-1 ring-white/20 backdrop-blur">
             <Icon name="trend" className="h-6 w-6" />
           </span>
-          <span className="text-xl font-bold tracking-tight">Lead CRM</span>
+          <span className="text-xl font-bold tracking-tight">Delta Tech Bridge Lead CRM</span>
         </div>
         <div className="relative">
           <h1 className="text-4xl font-extrabold leading-tight tracking-tight">
@@ -634,7 +642,7 @@ function AuthScreen({ hasUsers, serverError, onRetry, onAuthed }) {
             ))}
           </ul>
         </div>
-        <p className="relative text-xs text-indigo-200/60">© {new Date().getFullYear()} Lead CRM</p>
+        <p className="relative text-xs text-indigo-200/60">© {new Date().getFullYear()} Delta Tech Bridge Lead CRM</p>
       </div>
 
       {/* Form panel */}
@@ -644,7 +652,7 @@ function AuthScreen({ hasUsers, serverError, onRetry, onAuthed }) {
             <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white">
               <Icon name="trend" className="h-5 w-5" />
             </span>
-            <span className="text-lg font-bold text-slate-900">Lead CRM</span>
+            <span className="text-lg font-bold text-slate-900">Delta Tech Bridge Lead CRM</span>
           </div>
 
           {serverError ? (
@@ -1542,7 +1550,7 @@ function VoucherFormModal({ voucher, initialType, accounts, onClose, onSaved }) 
           {items.map((it, i) => (
             <div key={i} className="grid grid-cols-12 gap-2 rounded-2xl border border-slate-200/80 bg-slate-50/50 p-3">
               <div className="col-span-12 sm:col-span-5">
-                <AccountSelect accounts={accounts} value={it.accountId} exclude={!isJournal ? cashAccountId : undefined} onChange={(v) => setItem(i, { accountId: v })} />
+                <AccountSelect accounts={accounts} value={it.accountId} exclude={!isJournal ? cashAccountId : undefined} voucherType={type} onChange={(v) => setItem(i, { accountId: v })} />
               </div>
               {isJournal ? (
                 <>
@@ -1578,6 +1586,20 @@ function VoucherFormModal({ voucher, initialType, accounts, onClose, onSaved }) 
             Total: <b className={`tnum text-base ${type === 'credit' ? 'text-emerald-600' : 'text-rose-600'}`}>{money(total)}</b>
           </div>
         )}
+
+        {!isJournal &&
+          items
+            .map((it) => assets.find((a) => a.id === it.accountId))
+            .filter(Boolean)
+            .map((a, i) => {
+              const cashName = assets.find((x) => x.id === cashAccountId)?.name;
+              const [from, to] = type === 'credit' ? [a.name, cashName] : [cashName, a.name];
+              return (
+                <p key={i} className="rounded-xl bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
+                  Please note: money will move from <b>{from}</b> to <b>{to}</b>.
+                </p>
+              );
+            })}
 
         <Field label="Narration / Description">
           <textarea rows={2} className={inputCls} value={narration} onChange={(e) => setNarration(e.target.value)} />
@@ -2377,6 +2399,23 @@ function Settings({ user }) {
     }
   };
 
+  const [reset, setReset] = useState({ password: '', confirm: '' });
+  const [resetting, setResetting] = useState(false);
+
+  const resetData = async (e) => {
+    e.preventDefault();
+    if (!(await askConfirm('All leads, payments, vouchers and opening balances will be deleted.', { title: 'Reset all data?', confirmText: 'Reset' }))) return;
+    setResetting(true);
+    try {
+      await api('/auth/reset-data', { method: 'POST', body: reset });
+      notify.success('All data has been reset');
+      setReset({ password: '', confirm: '' });
+    } catch (err) {
+      fail(err);
+    }
+    setResetting(false);
+  };
+
   const addMember = async (e) => {
     e.preventDefault();
     try {
@@ -2469,6 +2508,26 @@ function Settings({ user }) {
           </form>
         </div>
       )}
+
+      {isAdmin && (
+        <div className={`${cardCls} p-6`}>
+          <SubHeading>Reset data</SubHeading>
+          <p className="mb-4 text-sm text-slate-500">
+            Deletes all leads, payments, vouchers and opening balances. Users and the chart of accounts are kept.
+          </p>
+          <form onSubmit={resetData} className="space-y-3">
+            <Field label="Your password">
+              <input type="password" className={inputCls} value={reset.password} onChange={(e) => setReset({ ...reset, password: e.target.value })} required />
+            </Field>
+            <Field label="Type RESET to confirm">
+              <input className={inputCls} value={reset.confirm} onChange={(e) => setReset({ ...reset, confirm: e.target.value })} required />
+            </Field>
+            <button className={btnDanger} disabled={resetting || reset.confirm !== 'RESET'}>
+              {resetting ? 'Resetting...' : 'Reset all data'}
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
@@ -2504,7 +2563,7 @@ function Shell({ user, onLogout }) {
           <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-500 text-white shadow-lg shadow-indigo-500/30">
             <Icon name="trend" className="h-5 w-5" />
           </span>
-          <span className="text-lg font-extrabold tracking-tight text-white">Lead CRM</span>
+          <span className="text-lg font-extrabold tracking-tight text-white">Delta Tech Bridge Lead CRM</span>
         </div>
 
         <nav className="space-y-1">
@@ -2542,7 +2601,7 @@ function Shell({ user, onLogout }) {
           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-500 text-white">
             <Icon name="trend" className="h-4 w-4" />
           </span>
-          <span className="font-extrabold text-white">Lead CRM</span>
+          <span className="font-extrabold text-white">Delta Tech Bridge Lead CRM</span>
         </div>
         <button onClick={logout} className="flex items-center gap-2 rounded-lg px-2 py-1 text-slate-300">
           <Avatar name={user.name} size="sm" />

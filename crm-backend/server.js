@@ -1,8 +1,8 @@
 /**
- * Lead CRM + Accounting - Backend (MongoDB + security hardening)
+ * Delta Tech Bridge Lead CRM + Accounting - Backend (MongoDB + security hardening)
  *
- * Local run:  npm install  ->  .env banayein (.env.example dekhein)  ->  npm start
- * Purana data: npm run migrate   (db.json -> MongoDB)
+ * Local run:  npm install  ->  create .env (see .env.example)  ->  npm start
+ * Old data:    npm run migrate   (db.json -> MongoDB)
  *
  * NOTE: writes are queued inside this process, so run only ONE server instance.
  */
@@ -25,7 +25,7 @@ if (!CLIENT_URL) throw new Error('CLIENT_URL is missing (your frontend address)'
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-app.set('trust proxy', 1); // hosting proxy ke peeche real client IP
+app.set('trust proxy', 1); // real client IP behind the hosting proxy
 app.use(helmet());
 app.use(cors({ origin: CLIENT_URL.split(',').map((s) => s.trim().replace(/\/$/, '')) }));
 app.use(express.json({ limit: '100kb' }));
@@ -34,7 +34,7 @@ app.use((req, res, next) => {
   next();
 });
 app.use('/api', rateLimit({ windowMs: 15 * 60 * 1000, limit: 1000 }));
-app.use(['/api/auth/login', '/api/auth/setup'], rateLimit({ windowMs: 15 * 60 * 1000, limit: 30 }));
+app.use(['/api/auth/login', '/api/auth/setup', '/api/auth/reset-data'], rateLimit({ windowMs: 15 * 60 * 1000, limit: 30 }));
 
 /* ------------------------------ Basic helpers ------------------------------ */
 
@@ -368,7 +368,7 @@ app.post('/api/auth/change-password', wrap(async (req, res) => {
   if (!verifyPassword(currentPassword || '', user.passwordHash)) throw new Error('Current password is incorrect');
   if (!newPassword || String(newPassword).length < 8) throw new Error('New password must be at least 8 characters');
   user.passwordHash = hashPassword(newPassword);
-  user.tokenVersion = (user.tokenVersion || 0) + 1; // baaki sab devices logout
+  user.tokenVersion = (user.tokenVersion || 0) + 1; // logs out all other devices
   await saveDB(db);
   res.json({ success: true, token: tokenFor(user) });
 }));
@@ -402,6 +402,31 @@ app.delete('/api/auth/users/:id', requireAdmin, wrap(async (req, res) => {
   const before = db.users.length;
   db.users = db.users.filter((u) => u.id !== req.params.id);
   if (db.users.length === before) return res.status(404).json({ error: 'User not found' });
+  await saveDB(db);
+  res.json({ success: true });
+}));
+
+/* ------------------------------- Reset data -------------------------------- */
+
+// Admin only. Clears leads, vouchers and opening balances. Users and accounts stay.
+app.post('/api/auth/reset-data', requireAdmin, wrap(async (req, res) => {
+  const db = await loadDB();
+  const user = db.users.find((u) => u.id === req.user.id);
+  if (!verifyPassword(req.body.password || '', user.passwordHash)) throw new Error('Password is incorrect');
+  if (req.body.confirm !== 'RESET') throw new Error('Type RESET to confirm');
+  // keep a copy in the database before anything is deleted
+  await mongo.collection('backups').insertOne({
+    createdAt: nowISO(),
+    by: user.email,
+    leads: db.leads,
+    vouchers: db.vouchers,
+    accounts: db.accounts,
+    counters: db.counters,
+  });
+  db.leads = [];
+  db.vouchers = [];
+  db.accounts.forEach((a) => (a.opening = 0));
+  db.counters = { credit: 0, debit: 0, journal: 0 };
   await saveDB(db);
   res.json({ success: true });
 }));
@@ -726,6 +751,14 @@ function netByAccount(db, { from, to, includeOpening = true } = {}) {
 
 /* ------------------------------ Voucher builder ---------------------------- */
 
+// Accounts allowed in each voucher type (journal has no restriction)
+const allowedLine = (type, a) =>
+  type === 'credit'
+    ? a.type !== 'expense' && a.id !== 'acc-drawings'
+    : type === 'debit'
+      ? a.type !== 'income' && a.id !== 'acc-capital'
+      : true;
+
 function buildVoucher(db, body, forcedType) {
   const type = forcedType || body.type;
   if (!['credit', 'debit', 'journal'].includes(type)) throw new Error('Voucher type must be credit, debit or journal');
@@ -749,6 +782,7 @@ function buildVoucher(db, body, forcedType) {
   } else {
     const cash = getAcc(body.cashAccountId);
     if (!cash) throw new Error(type === 'credit' ? 'Select the account money was received into' : 'Select the account money was paid from');
+    if (cash.id === 'acc-ar') throw new Error('Select a Cash or Bank account');
     if (cash.type !== 'asset') throw new Error('Cash / Bank account must be an asset account');
     cashAccountId = cash.id;
 
@@ -757,6 +791,8 @@ function buildVoucher(db, body, forcedType) {
       const amount = r2(num(i.amount));
       if (amount <= 0) return;
       if (!getAcc(i.accountId)) throw new Error('Select a valid account on every line');
+      const line = getAcc(i.accountId);
+      if (!allowedLine(type, line)) throw new Error(`"${line.name}" cannot be used in a ${type} voucher`);
       if (i.accountId === cash.id) throw new Error('A line account cannot be the same as the Cash/Bank account');
       total += amount;
       lines.push(
@@ -1141,7 +1177,7 @@ app.get('/api/dashboard', wrap(async (req, res) => {
   });
 }));
 
-app.get('/', (req, res) => res.send('Lead CRM + Accounting API is running'));
+app.get('/', (req, res) => res.send('Delta Tech Bridge Lead CRM + Accounting API is running'));
 
 app.use((err, req, res, next) => {
   res.status(err.status || 500).json({ error: 'Invalid request' });
