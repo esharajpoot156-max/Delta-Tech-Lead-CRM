@@ -155,6 +155,64 @@ function Logo({ className = 'h-10 w-10' }) {
   return <img src={LOGO} alt="Delta Tech Bridge" className={`shrink-0 rounded-xl ring-1 ring-white/15 ${className}`} />;
 }
 
+// CSV opens in Excel. Text starting with = + - @ is escaped so Excel never runs it as a formula.
+const csvCell = (v) => {
+  let t = v === null || v === undefined ? '' : String(v);
+  if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(t)) t = `'${t}`;
+  return `"${t.replace(/"/g, '""')}"`;
+};
+
+function downloadCSV(name, head, rows) {
+  const text = '﻿' + [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${name}-${todayInput()}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+// Opens a clean printable page; choose "Save as PDF" in the print dialog
+function printTable(title, head, rows) {
+  const w = window.open('', '_blank', 'width=1000,height=900');
+  if (!w) return notify.error('Please allow pop-ups to print');
+  const cell = (v, th) => {
+    const t = th ? 'th' : 'td';
+    const isNum = typeof v === 'number';
+    return `<${t}${isNum ? ' class="r"' : ''}>${esc(isNum ? Number(v).toLocaleString('en-PK') : v ?? '')}</${t}>`;
+  };
+  w.document.write(`<!doctype html><html><head><title>${esc(title)}</title>
+  <style>
+    body{font-family:Arial,sans-serif;padding:28px;color:#1e293b}
+    h1{margin:0 0 4px;font-size:20px} .muted{color:#64748b;font-size:12px;margin-bottom:14px}
+    table{width:100%;border-collapse:collapse}
+    th,td{border:1px solid #cbd5e1;padding:6px 8px;font-size:11px;text-align:left}
+    th{background:#f1f5f9} .r{text-align:right} tr{page-break-inside:avoid} thead{display:table-header-group}
+  </style></head><body>
+    <h1>Delta Tech Bridge - ${esc(title)}</h1>
+    <div class="muted">Generated on ${esc(fmtDate(new Date()))}</div>
+    <table><thead><tr>${head.map((h) => cell(h, true)).join('')}</tr></thead>
+    <tbody>${rows.map((r) => `<tr>${r.map((v) => cell(v)).join('')}</tr>`).join('')}</tbody></table>
+  </body></html>`);
+  w.document.close();
+  w.focus();
+  setTimeout(() => w.print(), 300);
+}
+
+function ExportButton({ name, head, rows }) {
+  const title = name.replace(/-/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+  return (
+    <span className="inline-flex gap-2">
+      <button type="button" className={btnGhost} disabled={!rows.length} onClick={() => downloadCSV(name, head, rows)}>
+        Export to Excel
+      </button>
+      <button type="button" className={btnGhost} disabled={!rows.length} onClick={() => printTable(title, head, rows)}>
+        Export to PDF
+      </button>
+    </span>
+  );
+}
+
 function GlobalStyles() {
   return (
     <style>{`
@@ -1341,9 +1399,16 @@ function Leads({ refreshKey, onOpen, onChanged }) {
           <Icon name="search" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input className={`${inputCls} pl-10`} placeholder="Search name, phone, company..." value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
-        <button className={btnPrimary} onClick={() => setShowAdd(true)}>
-          <Icon name="plus" className="h-4 w-4" /> Add lead
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <ExportButton
+            name="leads"
+            head={['Name', 'Company', 'Phone', 'Email', 'Source', 'Status', 'Added', 'Total', 'Paid', 'Pending', 'Notes']}
+            rows={leads.map((l) => [l.name, l.company, l.phone, l.email, l.source, l.status, l.createdAt.slice(0, 10), l.totalAmount, l.paid, l.pending, l.notes])}
+          />
+          <button className={btnPrimary} onClick={() => setShowAdd(true)}>
+            <Icon name="plus" className="h-4 w-4" /> Add lead
+          </button>
+        </div>
       </div>
 
       <div className="flex gap-2 overflow-x-auto pb-1">
@@ -1713,7 +1778,7 @@ function VoucherViewModal({ id, onClose, onEdit, onChanged, onOpenLead }) {
 
       <div className="mt-6 flex flex-wrap justify-end gap-2">
         <button className={btnGhost} onClick={() => printVoucher(v)}>
-          <Icon name="printer" className="h-4 w-4" /> Print
+          <Icon name="printer" className="h-4 w-4" /> Print / PDF
         </button>
         {v.system && v.leadId && (
           <button className={btnGhost} onClick={() => { onClose(); onOpenLead(v.leadId); }}>
@@ -1777,6 +1842,11 @@ function VouchersTab({ accounts, refreshKey, onChanged, openView, openNew, openE
         <button className={btnPrimary} onClick={() => openNew('journal')}>
           <Icon name="plus" className="h-4 w-4" /> Journal voucher
         </button>
+        <ExportButton
+          name="vouchers"
+          head={['Date', 'Voucher No', 'Type', 'Party', 'Reference', 'Narration', 'Account Code', 'Account', 'Debit', 'Credit']}
+          rows={data.vouchers.flatMap((v) => v.lines.map((l) => [v.date, v.voucherNo, v.typeLabel, v.party, v.reference, l.narration || v.narration, l.accountCode, l.accountName, l.debit, l.credit]))}
+        />
       </div>
 
       <div className={`${cardCls} grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5`}>
@@ -1843,6 +1913,7 @@ function VouchersTab({ accounts, refreshKey, onChanged, openView, openNew, openE
                     <td className="tnum px-3 py-3 text-right font-bold text-slate-900">{money(v.amount)}</td>
                     <td className="whitespace-nowrap px-3 py-3 text-right">
                       <button className={`${linkBtn} mr-3 text-indigo-600`} onClick={() => openView(v.id)}>View</button>
+                      <button className={`${linkBtn} mr-3 text-slate-600`} onClick={() => printVoucher(v)}>PDF</button>
                       {v.editable ? (
                         <>
                           <button className={`${linkBtn} mr-3 text-slate-600`} onClick={() => openEdit(v)}>Edit</button>
@@ -1902,6 +1973,19 @@ function LedgerTab({ accounts, ledgerId, setLedgerId, refreshKey, openView }) {
           <button className={chip} onClick={() => setLedgerId('acc-ar')}>Receivables</button>
           <button className={chip} onClick={() => { setFrom(''); setTo(''); }}>Clear dates</button>
         </div>
+        {data && (
+          <div className="sm:col-span-4">
+            <ExportButton
+              name={`ledger-${data.account.code}`}
+              head={['Date', 'Voucher No', 'Party', 'Description', 'Debit', 'Credit', 'Balance', 'Dr/Cr']}
+              rows={[
+                ['', '', '', 'Opening balance', '', '', data.opening.amount, data.opening.side],
+                ...data.rows.map((r) => [r.date, r.voucherNo, r.party, r.narration, r.debit, r.credit, r.balance, r.side]),
+                ['', '', '', 'Closing balance', data.totalDebit, data.totalCredit, data.closing.amount, data.closing.side],
+              ]}
+            />
+          </div>
+        )}
       </div>
 
       {!data ? (
@@ -2103,6 +2187,13 @@ function TrialBalanceTab({ refreshKey }) {
           </Field>
         </div>
         {data && <BalancedBadge ok={data.balanced} difference={data.difference} />}
+        {data && (
+          <ExportButton
+            name="trial-balance"
+            head={['Code', 'Account', 'Type', 'Debit', 'Credit']}
+            rows={data.rows.length ? [...data.rows.map((r) => [r.code, r.name, r.type, r.debit, r.credit]), ['', 'Total', '', data.totalDebit, data.totalCredit]] : []}
+          />
+        )}
       </div>
 
       <div className={`${cardCls} overflow-hidden`}>
@@ -2161,6 +2252,19 @@ function IncomeStatementTab({ refreshKey }) {
         <Field label="From"><input type="date" className={inputCls} value={from} onChange={(e) => setFrom(e.target.value)} /></Field>
         <Field label="To"><input type="date" className={inputCls} value={to} onChange={(e) => setTo(e.target.value)} /></Field>
       </div>
+      {data && (
+        <ExportButton
+          name="income-statement"
+          head={['Section', 'Account', 'Amount']}
+          rows={[
+            ...data.income.map((r) => ['Income', r.name, r.amount]),
+            ['Income', 'Total income', data.totalIncome],
+            ...data.expenses.map((r) => ['Expenses', r.name, r.amount]),
+            ['Expenses', 'Total expenses', data.totalExpenses],
+            ['', 'Net profit / loss', data.netProfit],
+          ]}
+        />
+      )}
 
       {!data ? (
         <Spinner />
@@ -2206,6 +2310,22 @@ function BalanceSheetTab({ refreshKey }) {
           <Field label="As of date"><input type="date" className={inputCls} value={asOf} onChange={(e) => setAsOf(e.target.value)} /></Field>
         </div>
         {data && <BalancedBadge ok={data.balanced} difference={data.difference} />}
+        {data && (
+          <ExportButton
+            name="balance-sheet"
+            head={['Section', 'Account', 'Amount']}
+            rows={[
+              ...data.assets.map((r) => ['Assets', r.name, r.amount]),
+              ['Assets', 'Total assets', data.totalAssets],
+              ...data.liabilities.map((r) => ['Liabilities', r.name, r.amount]),
+              ['Liabilities', 'Total liabilities', data.totalLiabilities],
+              ...data.equity.map((r) => ['Equity', r.name, r.amount]),
+              ['Equity', 'Current period profit', data.currentProfit],
+              ['Equity', 'Total equity', data.totalEquity],
+              ['', 'Total liabilities & equity', data.totalLiabilitiesEquity],
+            ]}
+          />
+        )}
       </div>
 
       {!data ? (
