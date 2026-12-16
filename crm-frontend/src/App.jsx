@@ -213,6 +213,289 @@ function ExportButton({ name, head, rows }) {
   );
 }
 
+const thisMonth = () => todayInput().slice(0, 7);
+
+function MonthPicker({ value, onChange }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <input type="month" className={inputCls} style={{ width: 176 }} value={value} onChange={(e) => onChange(e.target.value)} aria-label="Month" />
+      <button type="button" className={btnGhost} onClick={() => onChange(thisMonth())}>This month</button>
+      {value && (
+        <button type="button" className={btnGhost} onClick={() => onChange('')}>All time</button>
+      )}
+    </div>
+  );
+}
+
+// Phone number as digits with country code (Pakistan by default): 0300 1234567 -> 923001234567
+function phoneDigits(phone) {
+  let d = String(phone || '').replace(/\D/g, '');
+  if (d.startsWith('00')) d = d.slice(2);
+  else if (d.startsWith('0')) d = '92' + d.slice(1);
+  else if (d.length === 10 && d.startsWith('3')) d = '92' + d;
+  return d.length >= 8 ? d : '';
+}
+
+function ContactButtons({ phone, className = '' }) {
+  const digits = phoneDigits(phone);
+  if (!digits) return null;
+  const base = 'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition';
+  return (
+    <span className={`inline-flex flex-wrap gap-2 ${className}`}>
+      <a href={`tel:+${digits}`} className={`${base} bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200 hover:bg-indigo-100`}>
+        <Icon name="phone" className="h-3.5 w-3.5" /> Call
+      </a>
+      <a href={`https://wa.me/${digits}`} target="_blank" rel="noopener noreferrer" className={`${base} bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200 hover:bg-emerald-100`}>
+        <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5" aria-hidden="true">
+          <path d="M12.04 2a9.9 9.9 0 0 0-8.4 15.1L2 22l5-1.6A9.9 9.9 0 1 0 12.04 2zm0 1.8a8.1 8.1 0 1 1-4.2 15l-.3-.2-3 .9.9-2.9-.2-.3A8.1 8.1 0 0 1 12.04 3.8zM8.6 7.5c-.2 0-.5.1-.7.3-.3.3-1 1-1 2.4s1 2.8 1.2 3c.1.2 2 3.1 4.9 4.2 2.4.9 2.9.7 3.4.7.5-.1 1.7-.7 1.9-1.4.2-.7.2-1.2.2-1.4l-.5-.3-1.8-.9c-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.6 6.6 0 0 1-3.3-2.9c-.2-.4.2-.4.7-1.3.1-.2 0-.3 0-.5l-.8-1.9c-.2-.5-.4-.4-.6-.4z" />
+        </svg>
+        WhatsApp
+      </a>
+    </span>
+  );
+}
+
+/* ---------------------------- Excel / CSV import ---------------------------- */
+
+// Reads comma (or semicolon) separated text, including quoted cells
+function parseCSV(input) {
+  const text = input.replace(/^﻿/, '');
+  const first = text.split(/\r?\n/)[0] || '';
+  const sep = (first.match(/;/g) || []).length > (first.match(/,/g) || []).length ? ';' : ',';
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"' && text[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else if (c === '"') quoted = false;
+      else cell += c;
+    } else if (c === '"') quoted = true;
+    else if (c === sep) {
+      row.push(cell);
+      cell = '';
+    } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else cell += c;
+  }
+  if (cell !== '' || row.length) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows;
+}
+
+async function readTable(file) {
+  const name = file.name.toLowerCase();
+  if (name.endsWith('.csv')) return parseCSV(await file.text());
+  if (name.endsWith('.xlsx')) {
+    const { readSheet } = await import('read-excel-file/browser'); // loaded only when needed
+    return readSheet(file);
+  }
+  throw new Error('Please choose an .xlsx or .csv file');
+}
+
+const cleanCell = (v) => {
+  if (v instanceof Date) return v.toISOString().slice(0, 10);
+  const t = String(v ?? '').trim();
+  return /^'[=+\-@]/.test(t) ? t.slice(1) : t; // undo the Excel-safety quote added by our own export
+};
+
+// 2026-11-05, 5/11/2026 or 05-11-2026 (day first) -> 2026-11-05; anything else is left for the server to reject
+function cleanDate(v) {
+  const t = cleanCell(v);
+  let m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  m = t.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
+  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  return t;
+}
+
+// What the file may contain, per import. Column titles are matched loosely (case and spaces ignored).
+const IMPORTS = {
+  leads: {
+    title: 'Import leads',
+    path: '/leads/import',
+    help: 'Only Name is required. Leads whose phone or email already exists are skipped.',
+    columns: {
+      name: ['name', 'leadname', 'fullname', 'client'],
+      phone: ['phone', 'mobile', 'phonenumber', 'whatsapp', 'contact', 'contactnumber'],
+      email: ['email', 'emailaddress'],
+      company: ['company', 'brand', 'business', 'companyname'],
+      source: ['source'],
+      notes: ['notes', 'note', 'remarks'],
+      date: ['date', 'added', 'addeddate', 'createdat'],
+    },
+    dates: ['date'],
+    template: { name: 'leads-template', head: ['Name', 'Phone', 'Email', 'Company', 'Source', 'Notes', 'Date'], rows: [['Ali Khan', '03001234567', 'ali@example.com', 'Khan Traders', 'Facebook', 'Wants a website', '01/12/2026']] },
+  },
+  vouchers: {
+    title: 'Import vouchers',
+    path: '/accounts/vouchers/import',
+    help: 'One voucher per row. Type is Credit (money in) or Debit (money out). Account names or codes must match your Chart of Accounts. Cash/Bank is Cash in Hand when empty.',
+    columns: {
+      date: ['date'],
+      type: ['type', 'vouchertype'],
+      party: ['party', 'partyname'],
+      reference: ['reference', 'ref', 'chequeno'],
+      narration: ['narration', 'description', 'note', 'notes'],
+      cashAccount: ['cashbankaccount', 'cashbank', 'cashaccount', 'bankaccount', 'paidfrom', 'receivedinto'],
+      account: ['account', 'accountname', 'category'],
+      amount: ['amount'],
+    },
+    dates: ['date'],
+    template: { name: 'vouchers-template', head: ['Date', 'Type', 'Party', 'Reference', 'Narration', 'Cash/Bank Account', 'Account', 'Amount'], rows: [['01/12/2026', 'Debit', '', '', 'Office rent', 'Cash in Hand', 'Rent', 25000], ['02/12/2026', 'Credit', 'Ali Khan', '', 'Logo design', 'Bank Account', 'Service Income', 15000]] },
+  },
+  chart: {
+    title: 'Import accounts',
+    path: '/accounts/chart/import',
+    help: 'Type is asset, liability, equity, income or expense. Accounts that already exist are skipped. Opening balance is ignored for income and expense.',
+    columns: {
+      name: ['name', 'account', 'accountname'],
+      type: ['type', 'accounttype'],
+      code: ['code', 'accountcode'],
+      opening: ['opening', 'openingbalance'],
+    },
+    dates: [],
+    template: { name: 'accounts-template', head: ['Name', 'Type', 'Code', 'Opening balance'], rows: [['Petrol', 'expense', '', ''], ['Easypaisa', 'asset', '', 10000]] },
+  },
+};
+
+// Turns the sheet into [{ row, name, phone, ... }] using the column titles in the first row
+function tableToRows(table, config) {
+  const key = (h) => String(h ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const header = (table[0] || []).map(key);
+  const index = {};
+  Object.entries(config.columns).forEach(([field, names]) => {
+    const i = header.findIndex((h) => names.includes(h));
+    if (i >= 0) index[field] = i;
+  });
+  const rows = [];
+  table.slice(1).forEach((cells, n) => {
+    const obj = { row: n + 2 };
+    Object.entries(index).forEach(([field, i]) => {
+      const raw = cells[i];
+      obj[field] = config.dates.includes(field) ? cleanDate(raw) : field === 'phone' && typeof raw === 'number' && /^3\d{9}$/.test(String(raw)) ? `0${raw}` : cleanCell(raw);
+    });
+    if (Object.entries(obj).some(([k, v]) => k !== 'row' && v !== '')) rows.push(obj); // skip empty rows
+  });
+  return { rows, found: Object.keys(index) };
+}
+
+function ImportButton({ kind, onDone }) {
+  const config = IMPORTS[kind];
+  const [open, setOpen] = useState(false);
+  const [parsed, setParsed] = useState(null);
+  const [fileName, setFileName] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const close = () => {
+    setOpen(false);
+    setParsed(null);
+    setFileName('');
+    setError('');
+  };
+
+  const pick = async (e) => {
+    const file = e.target.files[0];
+    setParsed(null);
+    setError('');
+    if (!file) return;
+    setFileName(file.name);
+    try {
+      const result = tableToRows(await readTable(file), config);
+      if (!result.rows.length) throw new Error('No data rows found. The first row must contain the column titles (see the template).');
+      setParsed(result);
+    } catch (err) {
+      setError(err.message || 'Could not read this file');
+    }
+  };
+
+  const send = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const done = await api(config.path, { method: 'POST', body: { rows: parsed.rows } });
+      notify.success(`${done.added} added${done.skipped ? `, ${done.skipped} skipped (already exist)` : ''}`);
+      onDone();
+      close();
+    } catch (err) {
+      if (!err.silent) setError(err.message);
+    }
+    setBusy(false);
+  };
+
+  return (
+    <>
+      <button type="button" className={btnGhost} onClick={() => setOpen(true)}>
+        Import from Excel
+      </button>
+      {open && (
+        <Modal title={config.title} subtitle="Excel (.xlsx) or CSV file" onClose={close}>
+          <div className="space-y-4">
+            <p className="text-sm text-slate-600">{config.help}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className={btnGhost} onClick={() => downloadCSV(config.template.name, config.template.head, config.template.rows)}>
+                Download template
+              </button>
+              <span className="text-xs text-slate-400">Columns: {config.template.head.join(', ')}</span>
+            </div>
+            <input type="file" accept=".xlsx,.csv" className={inputCls} onChange={pick} />
+
+            {error && <p className="rounded-xl bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700 ring-1 ring-inset ring-rose-200">{error}</p>}
+
+            {parsed && (
+              <div className="space-y-3">
+                <p className="text-sm font-semibold text-slate-800">
+                  {fileName}: {parsed.rows.length} row(s) ready to import
+                </p>
+                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50">
+                      <tr>
+                        <th className="px-2 py-2">#</th>
+                        {parsed.found.map((f) => (
+                          <th key={f} className="px-2 py-2 capitalize">{f}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {parsed.rows.slice(0, 5).map((r) => (
+                        <tr key={r.row}>
+                          <td className="px-2 py-1.5 text-slate-400">{r.row}</td>
+                          {parsed.found.map((f) => (
+                            <td key={f} className="max-w-[160px] truncate px-2 py-1.5">{r[f]}</td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {parsed.rows.length > 5 && <p className="text-xs text-slate-400">Showing the first 5 rows.</p>}
+                <div className="flex justify-end gap-2">
+                  <button type="button" className={btnGhost} onClick={close}>Cancel</button>
+                  <button type="button" className={btnPrimary} disabled={busy} onClick={send}>
+                    {busy ? 'Importing...' : `Import ${parsed.rows.length} row(s)`}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
 function GlobalStyles() {
   return (
     <style>{`
@@ -929,6 +1212,7 @@ function LeadDetail({ id, onClose, onChanged }) {
           <StatusBadge status={lead.status} />
           <DayBadge lead={lead} />
         </div>
+        <ContactButtons phone={lead.phone} />
         <div className="ml-auto flex gap-1">
           <button className={`${btnGhost} px-3 py-2`} onClick={() => setShowEdit(true)}>
             <Icon name="edit" className="h-4 w-4" /> Edit
@@ -1076,6 +1360,14 @@ function PitchTab({ lead, act }) {
 
   return (
     <form onSubmit={submit} className="space-y-4">
+      {lead.phone && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 p-3 ring-1 ring-inset ring-slate-200">
+          <span className="text-sm text-slate-600">
+            Contact <b className="text-slate-800">{lead.name}</b> · {lead.phone}
+          </span>
+          <ContactButtons phone={lead.phone} />
+        </div>
+      )}
       {lead.pitch && (
         <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800 ring-1 ring-inset ring-amber-200">
           Pitched on {fmtDate(lead.pitch.date)}. You can update the details below.
@@ -1188,6 +1480,27 @@ function CloseForm({ lead, act }) {
 function ManageDeal({ lead, act }) {
   const [svc, setSvc] = useState({ name: '', price: '' });
   const [pay, setPay] = useState({ amount: '', note: '', date: todayInput(), accountId: 'acc-cash' });
+  const [editSvc, setEditSvc] = useState(null);
+  const [editPay, setEditPay] = useState(null);
+  const [closeDate, setCloseDate] = useState(lead.closedAt ? ymdLocal(new Date(lead.closedAt)) : '');
+
+  const saveService = async (e) => {
+    e.preventDefault();
+    if (await act(`/services/${editSvc.id}`, 'PUT', editSvc)) {
+      notify.success('Service updated');
+      setEditSvc(null);
+    }
+  };
+  const savePayment = async (e) => {
+    e.preventDefault();
+    if (await act(`/payments/${editPay.id}`, 'PUT', editPay)) {
+      notify.success('Payment updated');
+      setEditPay(null);
+    }
+  };
+  const saveCloseDate = async () => {
+    if (await act('/deal', 'PUT', { closedAt: closeDate })) notify.success('Close date updated');
+  };
 
   const addService = async (e) => {
     e.preventDefault();
@@ -1220,23 +1533,50 @@ function ManageDeal({ lead, act }) {
         </div>
       </div>
 
+      {lead.closedAt && (
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="w-48">
+            <Field label="Deal closed on">
+              <input type="date" className={inputCls} value={closeDate} onChange={(e) => setCloseDate(e.target.value)} />
+            </Field>
+          </div>
+          <button type="button" className={btnGhost} disabled={!closeDate || closeDate === ymdLocal(new Date(lead.closedAt))} onClick={saveCloseDate}>
+            Save date
+          </button>
+        </div>
+      )}
+
       <div>
         <SubHeading>Services taken</SubHeading>
         {lead.services.length === 0 ? (
           <Empty text="No services added." icon="receipt" />
         ) : (
           <ul className="space-y-2">
-            {lead.services.map((s) => (
-              <li key={s.id} className="flex items-center justify-between rounded-xl border border-slate-200/70 bg-white px-4 py-2.5 text-sm shadow-sm">
-                <span className="font-medium text-slate-800">{s.name}</span>
-                <span className="flex items-center gap-3">
-                  <b className="tnum">{money(s.price)}</b>
-                  <button className="rounded-lg p-1 text-slate-300 transition hover:bg-rose-50 hover:text-rose-600" onClick={() => act(`/services/${s.id}`, 'DELETE')} aria-label="Remove service">
-                    <Icon name="trash" className="h-4 w-4" />
-                  </button>
-                </span>
-              </li>
-            ))}
+            {lead.services.map((s) =>
+              editSvc?.id === s.id ? (
+                <li key={s.id}>
+                  <form onSubmit={saveService} className="grid grid-cols-12 gap-2 rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
+                    <input className={`${inputCls} col-span-12 sm:col-span-5`} value={editSvc.name} onChange={(e) => setEditSvc({ ...editSvc, name: e.target.value })} required />
+                    <input type="number" min="0" className={`${inputCls} col-span-6 sm:col-span-3`} value={editSvc.price} onChange={(e) => setEditSvc({ ...editSvc, price: e.target.value })} required />
+                    <button className={`${btnPrimary} col-span-3 sm:col-span-2`}>Save</button>
+                    <button type="button" className={`${btnGhost} col-span-3 sm:col-span-2`} onClick={() => setEditSvc(null)}>Cancel</button>
+                  </form>
+                </li>
+              ) : (
+                <li key={s.id} className="flex items-center justify-between rounded-xl border border-slate-200/70 bg-white px-4 py-2.5 text-sm shadow-sm">
+                  <span className="font-medium text-slate-800">{s.name}</span>
+                  <span className="flex items-center gap-3">
+                    <b className="tnum">{money(s.price)}</b>
+                    <button className="rounded-lg p-1 text-slate-300 transition hover:bg-indigo-50 hover:text-indigo-600" onClick={() => setEditSvc({ id: s.id, name: s.name, price: s.price })} aria-label="Edit service">
+                      <Icon name="edit" className="h-4 w-4" />
+                    </button>
+                    <button className="rounded-lg p-1 text-slate-300 transition hover:bg-rose-50 hover:text-rose-600" onClick={() => act(`/services/${s.id}`, 'DELETE')} aria-label="Remove service">
+                      <Icon name="trash" className="h-4 w-4" />
+                    </button>
+                  </span>
+                </li>
+              )
+            )}
           </ul>
         )}
         <form onSubmit={addService} className="mt-3 grid grid-cols-12 gap-2">
@@ -1252,25 +1592,47 @@ function ManageDeal({ lead, act }) {
           <Empty text="No payments yet." icon="wallet" />
         ) : (
           <ul className="space-y-2">
-            {[...lead.payments].reverse().map((p) => (
-              <li key={p.id} className="flex items-center justify-between rounded-xl border border-slate-200/70 bg-white px-4 py-2.5 text-sm shadow-sm">
-                <span className="text-slate-600">
-                  {fmtDate(p.date)}
-                  <span className="mx-2 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">{p.accountId === 'acc-bank' ? 'Bank' : 'Cash'}</span>
-                  {p.note}
-                </span>
-                <span className="flex items-center gap-3">
-                  <b className="tnum text-emerald-600">{money(p.amount)}</b>
-                  <button
-                    className="rounded-lg p-1 text-slate-300 transition hover:bg-rose-50 hover:text-rose-600"
-                    onClick={async () => (await askConfirm('This payment will be removed from the lead and from Accounts.', { title: 'Delete payment?' })) && act(`/payments/${p.id}`, 'DELETE')}
-                    aria-label="Delete payment"
-                  >
-                    <Icon name="trash" className="h-4 w-4" />
-                  </button>
-                </span>
-              </li>
-            ))}
+            {[...lead.payments].reverse().map((p) =>
+              editPay?.id === p.id ? (
+                <li key={p.id}>
+                  <form onSubmit={savePayment} className="grid grid-cols-12 gap-2 rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
+                    <input type="number" min="1" className={`${inputCls} col-span-6 sm:col-span-3`} value={editPay.amount} onChange={(e) => setEditPay({ ...editPay, amount: e.target.value })} required />
+                    <input type="date" className={`${inputCls} col-span-6 sm:col-span-3`} value={editPay.date} onChange={(e) => setEditPay({ ...editPay, date: e.target.value })} required />
+                    <div className="col-span-12 sm:col-span-3">
+                      <PaidIntoSelect value={editPay.accountId} onChange={(v) => setEditPay({ ...editPay, accountId: v })} />
+                    </div>
+                    <input className={`${inputCls} col-span-12 sm:col-span-3`} placeholder="Note" value={editPay.note} onChange={(e) => setEditPay({ ...editPay, note: e.target.value })} />
+                    <button className={`${btnPrimary} col-span-6 sm:col-span-3`}>Save</button>
+                    <button type="button" className={`${btnGhost} col-span-6 sm:col-span-3`} onClick={() => setEditPay(null)}>Cancel</button>
+                  </form>
+                </li>
+              ) : (
+                <li key={p.id} className="flex items-center justify-between rounded-xl border border-slate-200/70 bg-white px-4 py-2.5 text-sm shadow-sm">
+                  <span className="text-slate-600">
+                    {fmtDate(p.date)}
+                    <span className="mx-2 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">{p.accountId === 'acc-bank' ? 'Bank' : 'Cash'}</span>
+                    {p.note}
+                  </span>
+                  <span className="flex items-center gap-3">
+                    <b className="tnum text-emerald-600">{money(p.amount)}</b>
+                    <button
+                      className="rounded-lg p-1 text-slate-300 transition hover:bg-indigo-50 hover:text-indigo-600"
+                      onClick={() => setEditPay({ id: p.id, amount: p.amount, date: ymdLocal(new Date(p.date)), accountId: p.accountId || 'acc-cash', note: p.note || '' })}
+                      aria-label="Edit payment"
+                    >
+                      <Icon name="edit" className="h-4 w-4" />
+                    </button>
+                    <button
+                      className="rounded-lg p-1 text-slate-300 transition hover:bg-rose-50 hover:text-rose-600"
+                      onClick={async () => (await askConfirm('This payment will be removed from the lead and from Accounts.', { title: 'Delete payment?' })) && act(`/payments/${p.id}`, 'DELETE')}
+                      aria-label="Delete payment"
+                    >
+                      <Icon name="trash" className="h-4 w-4" />
+                    </button>
+                  </span>
+                </li>
+              )
+            )}
           </ul>
         )}
         <form onSubmit={addPayment} className="mt-3 grid grid-cols-12 gap-2">
@@ -1294,11 +1656,13 @@ function ManageDeal({ lead, act }) {
 function Dashboard({ user, refreshKey, onOpen }) {
   const [data, setData] = useState(null);
   const [sum, setSum] = useState(null);
+  const [month, setMonth] = useState(thisMonth());
 
   useEffect(() => {
-    api('/dashboard').then(setData).catch(fail);
-    if (user.role === 'admin') api('/accounts/summary').then(setSum).catch(() => {});
-  }, [refreshKey, user.role]);
+    const q = month ? `?month=${month}` : '';
+    api('/dashboard' + q).then(setData).catch(fail);
+    if (user.role === 'admin') api('/accounts/summary' + q).then(setSum).catch(() => {});
+  }, [refreshKey, user.role, month]);
 
   if (!data) return <Spinner />;
 
@@ -1320,8 +1684,15 @@ function Dashboard({ user, refreshKey, onOpen }) {
         </p>
       </div>
 
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-base font-bold text-slate-900">
+          {month ? new Date(`${month}-01T12:00:00`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) : 'All time'}
+        </h3>
+        <MonthPicker value={month} onChange={setMonth} />
+      </div>
+
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
-        <StatCard label="Total leads" value={data.counts.total} icon="users" />
+        <StatCard label={month ? 'Leads added' : 'Total leads'} value={data.counts.total} icon="users" />
         <StatCard label="New" value={data.counts.new} tone="indigo" icon="plus" />
         <StatCard label="Pitched" value={data.counts.pitched} tone="amber" icon="megaphone" />
         <StatCard label="Closed" value={data.counts.closed} tone="green" icon="check" />
@@ -1330,7 +1701,7 @@ function Dashboard({ user, refreshKey, onOpen }) {
 
       {sum && (
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-          <StatCard label="Total sales" value={money(sum.totalSales)} icon="trend" />
+          <StatCard label={month ? 'Sales (deals closed)' : 'Total sales'} value={money(sum.totalSales)} icon="trend" />
           <StatCard label="Received" value={money(sum.leadReceived)} tone="green" icon="wallet" />
           <StatCard label="Pending" value={money(sum.totalPending)} tone="amber" icon="clock" />
           <StatCard label="Net profit" value={money(sum.netProfit)} tone={sum.netProfit >= 0 ? 'green' : 'red'} icon="bank" />
@@ -1348,7 +1719,8 @@ function Dashboard({ user, refreshKey, onOpen }) {
         ) : (
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {data.dueToday.map((l) => (
-              <button key={l.id} onClick={() => onOpen(l.id)} className={`${cardCls} group flex items-center gap-3 p-4 text-left transition hover:-translate-y-0.5 hover:border-indigo-200 hover:shadow-md`}>
+              <div key={l.id} className={`${cardCls} transition hover:-translate-y-0.5 hover:border-indigo-200 hover:shadow-md`}>
+              <button onClick={() => onOpen(l.id)} className="group flex w-full items-center gap-3 p-4 text-left">
                 <Avatar name={l.name} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-semibold text-slate-900">{l.name}</p>
@@ -1359,6 +1731,12 @@ function Dashboard({ user, refreshKey, onOpen }) {
                   <StatusBadge status={l.status} />
                 </div>
               </button>
+              {l.phone && (
+                <div className="border-t border-slate-100 px-4 py-2.5">
+                  <ContactButtons phone={l.phone} />
+                </div>
+              )}
+              </div>
             ))}
           </div>
         )}
@@ -1371,18 +1749,19 @@ function Leads({ refreshKey, onOpen, onChanged }) {
   const [leads, setLeads] = useState([]);
   const [status, setStatus] = useState('');
   const [search, setSearch] = useState('');
+  const [month, setMonth] = useState('');
   const [showAdd, setShowAdd] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const t = setTimeout(() => {
-      api('/leads?' + new URLSearchParams({ status, search }))
+      api('/leads?' + new URLSearchParams({ status, search, month }))
         .then(setLeads)
         .catch(fail)
         .finally(() => setLoading(false));
     }, 200);
     return () => clearTimeout(t);
-  }, [status, search, refreshKey]);
+  }, [status, search, month, refreshKey]);
 
   const filters = [
     { id: '', label: 'All' },
@@ -1400,6 +1779,7 @@ function Leads({ refreshKey, onOpen, onChanged }) {
           <input className={`${inputCls} pl-10`} placeholder="Search name, phone, company..." value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
         <div className="flex flex-wrap gap-2">
+          <ImportButton kind="leads" onDone={onChanged} />
           <ExportButton
             name="leads"
             head={['Name', 'Company', 'Phone', 'Email', 'Source', 'Status', 'Added', 'Total', 'Paid', 'Pending', 'Notes']}
@@ -1410,6 +1790,8 @@ function Leads({ refreshKey, onOpen, onChanged }) {
           </button>
         </div>
       </div>
+
+      <MonthPicker value={month} onChange={setMonth} />
 
       <div className="flex gap-2 overflow-x-auto pb-1">
         {filters.map((f) => (
@@ -1440,7 +1822,8 @@ function Leads({ refreshKey, onOpen, onChanged }) {
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {leads.map((l) => (
-            <button key={l.id} onClick={() => onOpen(l.id)} className={`${cardCls} p-4 text-left transition hover:-translate-y-0.5 hover:border-indigo-200 hover:shadow-md`}>
+            <div key={l.id} className={`${cardCls} transition hover:-translate-y-0.5 hover:border-indigo-200 hover:shadow-md`}>
+              <button onClick={() => onOpen(l.id)} className="block w-full p-4 text-left">
               <div className="flex items-start gap-3">
                 <Avatar name={l.name} />
                 <div className="min-w-0 flex-1">
@@ -1469,7 +1852,13 @@ function Leads({ refreshKey, onOpen, onChanged }) {
                   </div>
                 </div>
               )}
-            </button>
+              </button>
+              {l.phone && (l.status === 'new' || l.status === 'pitched') && (
+                <div className="border-t border-slate-100 px-4 py-2.5">
+                  <ContactButtons phone={l.phone} />
+                </div>
+              )}
+            </div>
           ))}
         </div>
       )}
@@ -1842,6 +2231,7 @@ function VouchersTab({ accounts, refreshKey, onChanged, openView, openNew, openE
         <button className={btnPrimary} onClick={() => openNew('journal')}>
           <Icon name="plus" className="h-4 w-4" /> Journal voucher
         </button>
+        <ImportButton kind="vouchers" onDone={onChanged} />
         <ExportButton
           name="vouchers"
           head={['Date', 'Voucher No', 'Type', 'Party', 'Reference', 'Narration', 'Account Code', 'Account', 'Debit', 'Credit']}
@@ -2111,9 +2501,12 @@ function ChartTab({ accounts, onChanged, openLedger }) {
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
         <p className="text-sm text-slate-500">Click an account name to open its ledger.</p>
-        <button className={btnPrimary} onClick={() => setModal({})}>
-          <Icon name="plus" className="h-4 w-4" /> Add account
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <ImportButton kind="chart" onDone={onChanged} />
+          <button className={btnPrimary} onClick={() => setModal({})}>
+            <Icon name="plus" className="h-4 w-4" /> Add account
+          </button>
+        </div>
       </div>
 
       {ACC_TYPES.map((t) => {

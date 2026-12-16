@@ -28,7 +28,11 @@ const PORT = process.env.PORT || 5000;
 app.set('trust proxy', 1); // real client IP behind the hosting proxy
 app.use(helmet());
 app.use(cors({ origin: CLIENT_URL.split(',').map((s) => s.trim().replace(/\/$/, '')) }));
-app.use('/api/auth/import', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30 }), express.json({ limit: '10mb' }));
+app.use(
+  ['/api/auth/import', '/api/leads/import', '/api/accounts/vouchers/import', '/api/accounts/chart/import'],
+  rateLimit({ windowMs: 15 * 60 * 1000, limit: 30 }),
+  express.json({ limit: '10mb' })
+);
 app.use(express.json({ limit: '100kb' }));
 app.use((req, res, next) => {
   if (!req.body || typeof req.body !== 'object') req.body = {};
@@ -49,6 +53,10 @@ function ymd(d) {
   return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
 }
 const isYMD = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
+
+// 'YYYY-MM' => { from, to } as YYYY-MM-DD strings (null if not a valid month)
+const monthRange = (m) => (/^\d{4}-(0[1-9]|1[0-2])$/.test(m || '') ? { from: `${m}-01`, to: `${m}-31` } : null);
+const inRange = (iso, r) => !r || (ymd(iso) >= r.from && ymd(iso) <= r.to);
 
 // Changes run one at a time, so two requests cannot overwrite each other
 let queue = Promise.resolve();
@@ -499,9 +507,10 @@ app.post('/api/auth/reset-data', requireAdmin, wrap(async (req, res) => {
 
 app.get('/api/leads', wrap(async (req, res) => {
   const db = await loadDB();
-  const { status, search } = req.query;
+  const { status, search, month } = req.query;
   let leads = db.leads;
   if (status) leads = leads.filter((l) => l.status === status);
+  if (monthRange(month)) leads = leads.filter((l) => inRange(l.createdAt, monthRange(month)));
   if (search) {
     const q = String(search).toLowerCase();
     leads = leads.filter((l) =>
@@ -509,6 +518,71 @@ app.get('/api/leads', wrap(async (req, res) => {
     );
   }
   res.json(leads.map(decorate).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)));
+}));
+
+/* ------------------------------ Excel / CSV import ------------------------- */
+
+const MAX_IMPORT_ROWS = 2000;
+
+// Reads the rows sent by the app; all rows are checked first, nothing is saved if any row is wrong
+function importRows(body) {
+  const rows = Array.isArray(body.rows) ? body.rows : [];
+  if (!rows.length) throw new Error('The file has no rows');
+  if (rows.length > MAX_IMPORT_ROWS) throw new Error(`Import up to ${MAX_IMPORT_ROWS} rows at a time`);
+  return rows.map((r, i) => ({ ...(r && typeof r === 'object' ? r : {}), row: Number(r?.row) || i + 2 }));
+}
+
+function failRows(errors) {
+  if (!errors.length) return;
+  const more = errors.length > 8 ? ` ...and ${errors.length - 8} more` : '';
+  throw new Error(errors.slice(0, 8).join(' • ') + more);
+}
+
+const text = (v, max = 200) => String(v ?? '').trim().slice(0, max);
+const phoneKey = (p) => {
+  const d = String(p || '').replace(/\D/g, '');
+  return d.length >= 7 ? d.slice(-10) : '';
+};
+
+// body: { rows: [{ row, name, phone, email, company, source, notes, date }] }
+app.post('/api/leads/import', wrap(async (req, res) => {
+  const rows = importRows(req.body);
+  const db = await loadDB();
+  const seen = new Set(db.leads.flatMap((l) => [phoneKey(l.phone), String(l.email || '').toLowerCase()]).filter(Boolean));
+  const errors = [];
+  const fresh = [];
+  let skipped = 0;
+
+  rows.forEach((r) => {
+    const name = text(r.name);
+    if (!name) return errors.push(`Row ${r.row}: name is required`);
+    const date = text(r.date);
+    if (date && !isYMD(date)) return errors.push(`Row ${r.row}: date "${date}" is not valid (use DD/MM/YYYY)`);
+    const keys = [phoneKey(r.phone), text(r.email).toLowerCase()].filter(Boolean);
+    if (keys.some((k) => seen.has(k))) return skipped++; // same phone or email already exists
+    keys.forEach((k) => seen.add(k));
+    fresh.push({
+      id: uid(),
+      name,
+      phone: text(r.phone, 40),
+      email: text(r.email),
+      company: text(r.company),
+      source: text(r.source),
+      notes: text(r.notes, 2000),
+      status: 'new',
+      createdAt: date ? new Date(`${date}T09:00:00`).toISOString() : nowISO(),
+      followUps: [],
+      pitch: null,
+      services: [],
+      payments: [],
+      closedAt: null,
+      lostReason: '',
+    });
+  });
+  failRows(errors);
+  db.leads.push(...fresh);
+  await saveDB(db);
+  res.json({ added: fresh.length, skipped });
 }));
 
 app.get('/api/leads/:id', wrap(async (req, res) => {
@@ -668,6 +742,30 @@ app.post('/api/leads/:id/services', wrap(async (req, res) => {
   res.status(201).json(decorate(lead));
 }));
 
+app.put('/api/leads/:id/services/:sid', wrap(async (req, res) => {
+  const db = await loadDB();
+  const lead = findLead(db, req.params.id);
+  if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  const service = lead.services.find((s) => s.id === req.params.sid);
+  if (!service) return res.status(404).json({ error: 'Service not found' });
+  if (!String(req.body.name || '').trim()) throw new Error('Service name is required');
+  service.name = String(req.body.name).trim();
+  service.price = Math.max(num(req.body.price), 0);
+  await saveDB(db);
+  res.json(decorate(lead));
+}));
+
+// Change the date the deal was closed (the sales invoice follows this date)
+app.put('/api/leads/:id/deal', wrap(async (req, res) => {
+  const db = await loadDB();
+  const lead = findLead(db, req.params.id);
+  if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  if (!isYMD(req.body.closedAt)) throw new Error('Enter a valid date');
+  lead.closedAt = new Date(`${req.body.closedAt}T12:00:00`).toISOString();
+  await saveDB(db);
+  res.json(decorate(lead));
+}));
+
 app.delete('/api/leads/:id/services/:sid', wrap(async (req, res) => {
   const db = await loadDB();
   const lead = findLead(db, req.params.id);
@@ -695,6 +793,22 @@ app.post('/api/leads/:id/payments', wrap(async (req, res) => {
   });
   await saveDB(db);
   res.status(201).json(decorate(lead));
+}));
+
+app.put('/api/leads/:id/payments/:pid', wrap(async (req, res) => {
+  const db = await loadDB();
+  const lead = findLead(db, req.params.id);
+  if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  const payment = lead.payments.find((p) => p.id === req.params.pid);
+  if (!payment) return res.status(404).json({ error: 'Payment not found' });
+  const amount = num(req.body.amount);
+  if (amount <= 0) throw new Error('Enter a valid amount');
+  payment.amount = amount;
+  if (isYMD(req.body.date)) payment.date = new Date(req.body.date).toISOString();
+  payment.note = String(req.body.note || '');
+  payment.accountId = ['acc-cash', 'acc-bank'].includes(req.body.accountId) ? req.body.accountId : null;
+  await saveDB(db);
+  res.json(decorate(lead));
 }));
 
 app.delete('/api/leads/:id/payments/:pid', wrap(async (req, res) => {
@@ -894,6 +1008,38 @@ function buildVoucher(db, body, forcedType) {
 
 /* ----------------------------- Chart of accounts --------------------------- */
 
+// Finds an account by name, code, id, or the "1001 - Cash in Hand" label
+function findAccount(db, value) {
+  const k = String(value ?? '').trim().toLowerCase();
+  if (!k) return null;
+  const code = k.split(/\s+-\s+/)[0];
+  return db.accounts.find((a) => a.id === k || a.code === k || a.code === code || a.name.toLowerCase() === k) || null;
+}
+
+// body: { rows: [{ row, name, type, code, opening }] }   existing names / codes are skipped
+app.post('/api/accounts/chart/import', wrap(async (req, res) => {
+  const rows = importRows(req.body);
+  const db = await loadDB();
+  const errors = [];
+  const fresh = [];
+  let skipped = 0;
+  rows.forEach((r) => {
+    const name = text(r.name);
+    const type = text(r.type).toLowerCase();
+    const code = text(r.code, 20);
+    if (!name) return errors.push(`Row ${r.row}: account name is required`);
+    if (!ACCOUNT_TYPES.includes(type)) return errors.push(`Row ${r.row}: type must be one of ${ACCOUNT_TYPES.join(', ')}`);
+    const opening = text(r.opening) ? Number(String(r.opening).replace(/,/g, '')) : 0;
+    if (!Number.isFinite(opening)) return errors.push(`Row ${r.row}: opening balance is not a number`);
+    const exists = db.accounts.some((a) => a.name.toLowerCase() === name.toLowerCase() || (code && a.code === code));
+    if (exists) return skipped++;
+    fresh.push(createAccount(db, { name, type, code, opening }));
+  });
+  failRows(errors);
+  await saveDB(db);
+  res.json({ added: fresh.length, skipped });
+}));
+
 app.get('/api/accounts/chart', wrap(async (req, res) => {
   const db = await loadDB();
   const net = netByAccount(db);
@@ -976,6 +1122,58 @@ app.get('/api/accounts/vouchers', wrap(async (req, res) => {
     count: out.length,
     totalAmount: r2(out.reduce((s, v) => s + v.amount, 0)),
   });
+}));
+
+// Import credit / debit vouchers, one voucher per row.
+// body: { rows: [{ row, date, type, party, reference, narration, cashAccount, account, amount }] }
+app.post('/api/accounts/vouchers/import', wrap(async (req, res) => {
+  const rows = importRows(req.body);
+  const db = await loadDB();
+  const kinds = { credit: 'credit', cr: 'credit', in: 'credit', receipt: 'credit', received: 'credit', debit: 'debit', dr: 'debit', out: 'debit', payment: 'debit', paid: 'debit' };
+  const errors = [];
+  const built = [];
+
+  rows.forEach((r) => {
+    try {
+      const type = kinds[text(r.type).toLowerCase()];
+      if (!type) throw new Error('type must be Credit (money in) or Debit (money out)');
+      if (!isYMD(text(r.date))) throw new Error('date is missing or not valid (use DD/MM/YYYY)');
+      const cash = text(r.cashAccount) ? findAccount(db, r.cashAccount) : db.accounts.find((a) => a.id === 'acc-cash');
+      if (!cash) throw new Error(`cash/bank account "${text(r.cashAccount)}" was not found`);
+      const account = findAccount(db, r.account);
+      if (!account) throw new Error(`account "${text(r.account)}" was not found in the Chart of Accounts`);
+      const amount = Number(String(r.amount ?? '').replace(/,/g, ''));
+      if (!Number.isFinite(amount) || amount <= 0) throw new Error('amount must be a number greater than zero');
+      built.push(
+        buildVoucher(db, {
+          type,
+          date: text(r.date),
+          party: text(r.party),
+          reference: text(r.reference),
+          narration: text(r.narration, 500),
+          cashAccountId: cash.id,
+          items: [{ accountId: account.id, amount, narration: text(r.narration, 500) }],
+        })
+      );
+    } catch (e) {
+      if (e.constructor !== Error) throw e;
+      errors.push(`Row ${r.row}: ${e.message}`);
+    }
+  });
+  failRows(errors);
+
+  built.forEach((data) => {
+    db.counters[data.type] = (db.counters[data.type] || 0) + 1;
+    db.vouchers.push({
+      id: uid(),
+      voucherNo: `${VOUCHER_PREFIX[data.type]}-${String(db.counters[data.type]).padStart(4, '0')}`,
+      ...data,
+      createdAt: nowISO(),
+      updatedAt: nowISO(),
+    });
+  });
+  await saveDB(db);
+  res.json({ added: built.length });
 }));
 
 // View one voucher (full lines with account names)
@@ -1167,21 +1365,26 @@ app.get('/api/accounts/balance-sheet', wrap(async (req, res) => {
 
 app.get('/api/accounts/summary', wrap(async (req, res) => {
   const db = await loadDB();
+  const range = monthRange(req.query.month);
   const net = netByAccount(db);
+  const periodNet = range ? netByAccount(db, { ...range, includeOpening: false }) : net;
   const acc = (id) => db.accounts.find((a) => a.id === id);
   const bal = (id) => (acc(id) ? natural(acc(id), net[id]) : 0);
 
   const leads = db.leads.map(decorate);
-  const totalSales = r2(leads.reduce((s, l) => s + l.services.filter((x) => num(x.price) > 0).reduce((a, x) => a + num(x.price), 0), 0));
-  const leadReceived = r2(leads.reduce((s, l) => s + l.paid, 0));
+  // With a month: deals closed in that month, and payments received in that month
+  const dealLeads = leads.filter((l) => l.services.length && inRange(l.closedAt || l.createdAt, range));
+  const totalSales = r2(dealLeads.reduce((s, l) => s + l.services.filter((x) => num(x.price) > 0).reduce((a, x) => a + num(x.price), 0), 0));
+  const leadReceived = r2(leads.reduce((s, l) => s + l.payments.filter((p) => inRange(p.date, range)).reduce((a, p) => a + num(p.amount), 0), 0));
+  const monthPending = r2(dealLeads.reduce((s, l) => s + l.pending, 0));
 
   const incomeAccs = db.accounts.filter((a) => a.type === 'income');
   const expenseAccs = db.accounts.filter((a) => a.type === 'expense');
-  const totalIncome = r2(incomeAccs.reduce((s, a) => s + natural(a, net[a.id]), 0));
-  const expenses = r2(expenseAccs.reduce((s, a) => s + natural(a, net[a.id]), 0));
+  const totalIncome = r2(incomeAccs.reduce((s, a) => s + natural(a, periodNet[a.id]), 0));
+  const expenses = r2(expenseAccs.reduce((s, a) => s + natural(a, periodNet[a.id]), 0));
 
   const byCategory = expenseAccs
-    .map((a) => ({ category: a.name, amount: natural(a, net[a.id]) }))
+    .map((a) => ({ category: a.name, amount: natural(a, periodNet[a.id]) }))
     .filter((c) => c.amount > 0);
 
   const typeOf = {};
@@ -1210,7 +1413,7 @@ app.get('/api/accounts/summary', wrap(async (req, res) => {
     payable: bal('acc-ap'),
     totalSales,
     leadReceived,
-    totalPending: bal('acc-ar'),
+    totalPending: range ? monthPending : bal('acc-ar'),
     totalIncome,
     otherIncome: bal('acc-otherinc'),
     expenses,
@@ -1224,7 +1427,9 @@ app.get('/api/accounts/summary', wrap(async (req, res) => {
 /* -------------------------------- Dashboard -------------------------------- */
 
 app.get('/api/dashboard', wrap(async (req, res) => {
-  const leads = (await loadDB()).leads.map(decorate);
+  const allLeads = (await loadDB()).leads.map(decorate);
+  const range = monthRange(req.query.month);
+  const leads = allLeads.filter((l) => inRange(l.createdAt, range)); // counts: leads added in that month
   const today = new Date();
   res.json({
     isSunday: today.getDay() === 0,
@@ -1235,7 +1440,7 @@ app.get('/api/dashboard', wrap(async (req, res) => {
       closed: leads.filter((l) => l.status === 'closed').length,
       lost: leads.filter((l) => l.status === 'lost').length,
     },
-    dueToday: leads
+    dueToday: allLeads
       .filter((l) => (l.status === 'new' || l.status === 'pitched') && !l.followedUpToday)
       .map((l) => ({ id: l.id, name: l.name, phone: l.phone, status: l.status, followUpDay: l.followUpDay })),
   });
