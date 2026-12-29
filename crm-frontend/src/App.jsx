@@ -369,6 +369,8 @@ const IMPORTS = {
     // Problems found in the preview (the server checks again)
     check: (r) => {
       if (!r.name) return 'name is missing';
+      const digits = String(r.phone || '').replace(/\D/g, '');
+      if (/^03/.test(digits) && digits.length !== 11) return `phone ${r.phone} looks incomplete (mobile numbers are 11 digits: 03XX XXXXXXX)`;
       const badDate = ['date', 'dueDate', 'closedDate'].find((f) => r[f] && !realDay(r[f]));
       return badDate ? `${DATE_LABEL[badDate]} "${r[badDate]}" is not a valid date (use DD/MM/YYYY)` : '';
     },
