@@ -227,12 +227,28 @@ function sameDay(a, b) {
   return startOfDay(a).getTime() === startOfDay(b).getTime();
 }
 
+const PROJECT_STATUSES = ['accepted', 'in-process', 'complete'];
+
+// Production project of a closed lead. Every closed lead starts as "accepted".
+function projectOf(lead) {
+  const p = lead.project || {};
+  return {
+    status: PROJECT_STATUSES.includes(p.status) ? p.status : 'accepted',
+    title: p.title || lead.services.map((s) => s.name).join(', '),
+    dueDate: isYMD(p.dueDate) ? p.dueDate : '',
+    notes: p.notes || '',
+    startedAt: p.startedAt || null,
+    completedAt: p.completedAt || null,
+  };
+}
+
 function decorate(lead) {
   const total = lead.services.reduce((s, x) => s + num(x.price), 0);
   const paid = lead.payments.reduce((s, p) => s + num(p.amount), 0);
   const today = new Date();
   return {
     ...lead,
+    project: lead.status === 'closed' ? projectOf(lead) : null,
     totalAmount: total,
     paid,
     pending: Math.max(total - paid, 0),
@@ -503,6 +519,57 @@ app.post('/api/auth/reset-data', requireAdmin, wrap(async (req, res) => {
   res.json({ success: true });
 }));
 
+/* --------------------- Closed client / project helpers --------------------- */
+
+// 2026-02-31 passes the YYYY-MM-DD pattern but is not a real day
+const validDay = (v) => isYMD(v) && ymd(`${v}T12:00:00`) === v;
+
+// "Rs 50,000" / "50000" / "" -> number (NaN when it is not a number)
+function amountOf(v) {
+  const t = String(v ?? '').replace(/rs\.?|pkr|,|\s/gi, '');
+  if (t === '') return 0;
+  const n = Number(t);
+  return Number.isFinite(n) && n >= 0 ? n : NaN;
+}
+
+// Turns a new lead into a closed client: services, first payment and project details
+// deal: { services: [{ name, price }], paid, accountId, project: { status, dueDate, title, notes } }
+function makeClient(lead, deal, when = nowISO()) {
+  const services = (Array.isArray(deal.services) ? deal.services : []).filter((x) => x?.name && String(x.name).trim());
+  if (!services.length) throw new Error('Add at least one service');
+  services.forEach((x) => lead.services.push({ id: uid(), name: text(x.name), price: Math.max(num(x.price), 0) }));
+
+  const total = lead.services.reduce((a, x) => a + num(x.price), 0);
+  const paid = num(deal.paid);
+  if (paid < 0) throw new Error('Paid amount cannot be negative');
+  if (total > 0 && paid > total) throw new Error('Paid amount is more than the total');
+  if (paid > 0) {
+    lead.payments.push({
+      id: uid(),
+      date: when,
+      amount: paid,
+      note: 'Initial payment',
+      accountId: ['acc-cash', 'acc-bank'].includes(deal.accountId) ? deal.accountId : null,
+    });
+  }
+
+  lead.status = 'closed';
+  lead.closedAt = when;
+
+  const p = deal.project || {};
+  if (p.status && !PROJECT_STATUSES.includes(p.status)) throw new Error('Project status must be accepted, in-process or complete');
+  if (p.dueDate && !validDay(p.dueDate)) throw new Error('Enter a valid due date');
+  const status = PROJECT_STATUSES.includes(p.status) ? p.status : 'accepted';
+  lead.project = {
+    status,
+    title: text(p.title, 200),
+    dueDate: p.dueDate || '',
+    notes: text(p.notes, 2000),
+    startedAt: status === 'accepted' ? null : when,
+    completedAt: status === 'complete' ? when : null,
+  };
+}
+
 /* ---------------------------------- Leads ---------------------------------- */
 
 app.get('/api/leads', wrap(async (req, res) => {
@@ -544,45 +611,145 @@ const phoneKey = (p) => {
   return d.length >= 7 ? d.slice(-10) : '';
 };
 
-// body: { rows: [{ row, name, phone, email, company, source, notes, date }] }
+// Words people type in the Status / Project Status columns
+const LEAD_STATUS_WORDS = { new: 'new', fresh: 'new', pitched: 'pitched', pitch: 'pitched', closed: 'closed', won: 'closed', client: 'closed', lost: 'lost' };
+const PROJECT_STATUS_WORDS = {
+  accepted: 'accepted', accept: 'accepted', notstarted: 'accepted', todo: 'accepted',
+  inprocess: 'in-process', inprogress: 'in-process', process: 'in-process', running: 'in-process', started: 'in-process', ongoing: 'in-process', wip: 'in-process',
+  complete: 'complete', completed: 'complete', done: 'complete', delivered: 'complete', finished: 'complete',
+};
+const wordKey = (v) => text(v).toLowerCase().replace(/[^a-z]/g, '');
+
+// "Website:50000; SEO:20000"  or  "Website; SEO" (+ Total)  or  "Website" (+ Total)
+function servicesFromCell(cell, total) {
+  const raw = text(cell, 1000);
+  if (!raw) return [];
+  let parts = raw.split(/[;|\n]+/).map((x) => x.trim()).filter(Boolean);
+  if (parts.length === 1) parts = parts[0].split(/,(?!\d{3}(?:\D|$))/).map((x) => x.trim()).filter(Boolean);
+  const parsed = parts.map((part) => {
+    const m = part.match(/^(.*?)\s*[:=]\s*(?:rs\.?\s*)?([\d,]+(?:\.\d+)?)\s*$/i);
+    return m && m[1].trim() ? { name: m[1].trim(), price: amountOf(m[2]) } : { name: part, price: null };
+  });
+  const priced = parsed.filter((x) => x.price !== null).length;
+  if (priced && priced !== parsed.length) throw new Error('give a price for every service (Name:Price) or for none and use Total');
+  if (priced) {
+    const sum = parsed.reduce((a, x) => a + x.price, 0);
+    if (total > 0 && r2(sum) !== r2(total)) throw new Error(`Total (${total}) does not match the service prices (${sum})`);
+    return parsed;
+  }
+  if (parsed.length === 1) return [{ name: parsed[0].name, price: total }];
+  return [{ name: parsed.map((x) => x.name).join(', '), price: total }];
+}
+
+// body: { rows: [{ row, name, phone, email, company, source, notes, date, status, services, total, paid,
+//                  paidInto, projectStatus, dueDate, project, closedDate }] }
+// Rows with a problem are skipped and reported; good rows are imported.
 app.post('/api/leads/import', wrap(async (req, res) => {
   const rows = importRows(req.body);
   const db = await loadDB();
-  const seen = new Set(db.leads.flatMap((l) => [phoneKey(l.phone), String(l.email || '').toLowerCase()]).filter(Boolean));
-  const errors = [];
+  const keysOf = (l) => [phoneKey(l.phone), String(l.email || '').toLowerCase()].filter(Boolean);
+  const nameKey = (l) => `n:${String(l.name || '').toLowerCase()}|${String(l.company || '').toLowerCase()}`;
+  const seen = new Set(db.leads.flatMap((l) => (keysOf(l).length ? keysOf(l) : [nameKey(l)])));
+  const failed = [];
   const fresh = [];
-  let skipped = 0;
+  const duplicates = [];
 
   rows.forEach((r) => {
-    const name = text(r.name);
-    if (!name) return errors.push(`Row ${r.row}: name is required`);
-    const date = text(r.date);
-    if (date && !isYMD(date)) return errors.push(`Row ${r.row}: date "${date}" is not valid (use DD/MM/YYYY)`);
-    const keys = [phoneKey(r.phone), text(r.email).toLowerCase()].filter(Boolean);
-    if (keys.some((k) => seen.has(k))) return skipped++; // same phone or email already exists
-    keys.forEach((k) => seen.add(k));
-    fresh.push({
-      id: uid(),
-      name,
-      phone: text(r.phone, 40),
-      email: text(r.email),
-      company: text(r.company),
-      source: text(r.source),
-      notes: text(r.notes, 2000),
-      status: 'new',
-      createdAt: date ? new Date(`${date}T09:00:00`).toISOString() : nowISO(),
-      followUps: [],
-      pitch: null,
-      services: [],
-      payments: [],
-      closedAt: null,
-      lostReason: '',
-    });
+    try {
+      const name = text(r.name);
+      if (!name) throw new Error('name is required');
+
+      const date = text(r.date);
+      if (date && !validDay(date)) throw new Error(`date "${date}" is not valid (use DD/MM/YYYY)`);
+      const closedDate = text(r.closedDate);
+      if (closedDate && !validDay(closedDate)) throw new Error(`closed date "${closedDate}" is not valid (use DD/MM/YYYY)`);
+      const dueDate = text(r.dueDate);
+      if (dueDate && !validDay(dueDate)) throw new Error(`due date "${dueDate}" is not valid (use DD/MM/YYYY)`);
+
+      const total = amountOf(r.total);
+      const paid = amountOf(r.paid);
+      if (Number.isNaN(total)) throw new Error(`total "${text(r.total)}" is not a number`);
+      if (Number.isNaN(paid)) throw new Error(`paid "${text(r.paid)}" is not a number`);
+
+      const explicit = text(r.status) ? LEAD_STATUS_WORDS[wordKey(r.status)] : '';
+      if (text(r.status) && !explicit) throw new Error(`status "${text(r.status)}" must be New, Pitched, Closed or Lost`);
+      const projStatus = text(r.projectStatus) ? PROJECT_STATUS_WORDS[wordKey(r.projectStatus)] : '';
+      if (text(r.projectStatus) && !projStatus) throw new Error(`project status "${text(r.projectStatus)}" must be Accepted, In process or Complete`);
+
+      const hasDeal = !!(text(r.services) || total > 0 || paid > 0 || projStatus || dueDate || text(r.project));
+      const status = explicit || (hasDeal ? 'closed' : 'new');
+      if (hasDeal && status !== 'closed') throw new Error('services / amounts / project need Status = Closed (or leave Status empty)');
+
+      const keys = keysOf({ phone: r.phone, email: r.email });
+      const dupKey = keys.length ? null : nameKey({ name, company: text(r.company) });
+      if (keys.some((k) => seen.has(k)) || (dupKey && seen.has(dupKey))) {
+        duplicates.push(`Row ${r.row}: ${name} already exists`);
+        return;
+      }
+
+      const createdAt = date ? new Date(`${date}T09:00:00`).toISOString() : closedDate ? new Date(`${closedDate}T09:00:00`).toISOString() : nowISO();
+      const lead = {
+        id: uid(),
+        name,
+        phone: text(r.phone, 40),
+        email: text(r.email),
+        company: text(r.company),
+        source: text(r.source),
+        notes: text(r.notes, 2000),
+        status: 'new',
+        createdAt,
+        followUps: [],
+        pitch: null,
+        services: [],
+        payments: [],
+        closedAt: null,
+        lostReason: '',
+      };
+
+      if (status === 'closed') {
+        let services = servicesFromCell(r.services, total);
+        if (!services.length) {
+          if (!(total > 0)) throw new Error('a closed client needs Services (or a Total)');
+          services = [{ name: text(r.project) || 'Project', price: total }];
+        }
+        const when = closedDate ? new Date(`${closedDate}T12:00:00`).toISOString() : date ? new Date(`${date}T12:00:00`).toISOString() : nowISO();
+        const into = wordKey(r.paidInto);
+        makeClient(
+          lead,
+          {
+            services,
+            paid,
+            accountId: into.includes('bank') || into.includes('easypaisa') || into.includes('jazz') ? 'acc-bank' : 'acc-cash',
+            project: { status: projStatus || 'accepted', dueDate, title: text(r.project) },
+          },
+          when
+        );
+      } else if (status === 'pitched') {
+        lead.status = 'pitched';
+        lead.pitch = { date: createdAt, offer: '', note: 'Imported' };
+      } else if (status === 'lost') {
+        lead.status = 'lost';
+      }
+
+      keys.forEach((k) => seen.add(k));
+      if (dupKey) seen.add(dupKey);
+      fresh.push(lead);
+    } catch (e) {
+      if (e.constructor !== Error) throw e;
+      failed.push({ row: r.row, reason: e.message });
+    }
   });
-  failRows(errors);
+
   db.leads.push(...fresh);
-  await saveDB(db);
-  res.json({ added: fresh.length, skipped });
+  if (fresh.length) await saveDB(db);
+  res.json({
+    added: fresh.length,
+    clients: fresh.filter((l) => l.status === 'closed').length,
+    skipped: duplicates.length,
+    skippedRows: duplicates.slice(0, 8),
+    failed: failed.slice(0, 20),
+    failedCount: failed.length,
+  });
 }));
 
 app.get('/api/leads/:id', wrap(async (req, res) => {
@@ -612,6 +779,8 @@ app.post('/api/leads', wrap(async (req, res) => {
     closedAt: null,
     lostReason: '',
   };
+  // Optional: add the person straight away as a closed client with a project
+  if (req.body.client && typeof req.body.client === 'object') makeClient(lead, req.body.client);
   db.leads.push(lead);
   await saveDB(db);
   res.status(201).json(decorate(lead));
@@ -762,6 +931,60 @@ app.put('/api/leads/:id/deal', wrap(async (req, res) => {
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   if (!isYMD(req.body.closedAt)) throw new Error('Enter a valid date');
   lead.closedAt = new Date(`${req.body.closedAt}T12:00:00`).toISOString();
+  await saveDB(db);
+  res.json(decorate(lead));
+}));
+
+/* --------------------------------- Projects -------------------------------- */
+// Production list: every closed lead is a project (accepted -> in-process -> complete)
+
+app.get('/api/projects', wrap(async (req, res) => {
+  const db = await loadDB();
+  const { status, search } = req.query;
+  let list = db.leads.filter((l) => l.status === 'closed').map(decorate);
+  if (PROJECT_STATUSES.includes(status)) list = list.filter((l) => l.project.status === status);
+  if (search) {
+    const q = String(search).toLowerCase();
+    list = list.filter((l) =>
+      [l.name, l.company, l.phone, l.project.title].some((v) => (v || '').toLowerCase().includes(q))
+    );
+  }
+  list.sort((a, b) => new Date(b.closedAt || b.createdAt) - new Date(a.closedAt || a.createdAt));
+  res.json(list);
+}));
+
+// body: { status?, title?, dueDate?, notes? }
+app.put('/api/leads/:id/project', wrap(async (req, res) => {
+  const db = await loadDB();
+  const lead = findLead(db, req.params.id);
+  if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  if (lead.status !== 'closed') throw new Error('Only closed clients have a project');
+
+  const cur = projectOf(lead);
+  const next = { ...cur };
+  if (req.body.status !== undefined) {
+    if (!PROJECT_STATUSES.includes(req.body.status)) throw new Error('Status must be accepted, in-process or complete');
+    next.status = req.body.status;
+  }
+  if (req.body.title !== undefined) next.title = text(req.body.title, 200);
+  if (req.body.notes !== undefined) next.notes = text(req.body.notes, 2000);
+  if (req.body.dueDate !== undefined) {
+    if (req.body.dueDate && !isYMD(req.body.dueDate)) throw new Error('Enter a valid due date');
+    next.dueDate = req.body.dueDate || '';
+  }
+
+  if (next.status !== cur.status) {
+    if (next.status === 'in-process' && !next.startedAt) next.startedAt = nowISO();
+    if (next.status === 'complete') {
+      next.startedAt = next.startedAt || nowISO();
+      next.completedAt = nowISO();
+    } else {
+      next.completedAt = null;
+    }
+    if (next.status === 'accepted') next.startedAt = null;
+  }
+
+  lead.project = next;
   await saveDB(db);
   res.json(decorate(lead));
 }));

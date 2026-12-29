@@ -4,7 +4,7 @@
  *
  * Login:   first run -> "Create admin account", afterwards normal login
  * Roles:   admin = everything | staff = Leads only (no Accounts / Team)
- * Pages:   Dashboard | Leads | Accounts (admin) | Settings
+ * Pages:   Dashboard | Leads | Projects | Accounts (admin) | Settings
  */
 import { useState, useEffect, useCallback } from 'react';
 
@@ -319,27 +319,62 @@ function cleanDate(v) {
   return t;
 }
 
-// What the file may contain, per import. Column titles are matched loosely (case and spaces ignored).
+// What the file may contain, per import. Column titles are matched loosely (case, spaces and symbols ignored).
+const realDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v) && ymdLocal(new Date(`${v}T12:00:00`)) === v;
+const DATE_LABEL = { date: 'Date', dueDate: 'Due date', closedDate: 'Closed date' };
+
 const IMPORTS = {
   leads: {
-    title: 'Import leads',
+    title: 'Import leads and clients',
     path: '/leads/import',
-    help: 'Only Name is required. Leads whose phone or email already exists are skipped.',
+    partial: true, // rows with a problem are skipped, the rest are imported
+    required: ['name'],
+    help: 'Only Name is required. Download the template, fill it in Excel and upload it here.',
+    tips: [
+      'New lead: fill Name (and Phone, Company...). Leave Status empty.',
+      'Client with a project: also fill Services, Paid and Project Status. Services can be "Website:50000; SEO:20000" (name:price, separated by ;) or just names with the amount in Total.',
+      'Status: New, Pitched, Closed or Lost. Project Status: Accepted, In process or Complete. Paid Into: Cash or Bank.',
+      'Dates are DD/MM/YYYY. A person whose phone or email already exists is skipped, so importing the same file twice is safe.',
+    ],
     columns: {
-      name: ['name', 'leadname', 'fullname', 'client'],
-      phone: ['phone', 'mobile', 'phonenumber', 'whatsapp', 'contact', 'contactnumber'],
-      email: ['email', 'emailaddress'],
-      company: ['company', 'brand', 'business', 'companyname'],
-      source: ['source'],
-      notes: ['notes', 'note', 'remarks'],
-      date: ['date', 'added', 'addeddate', 'createdat'],
+      name: ['name', 'leadname', 'fullname', 'client', 'clientname', 'customer', 'customername', 'contactname'],
+      phone: ['phone', 'phoneno', 'phonenumber', 'mobile', 'mobileno', 'mobilenumber', 'whatsapp', 'whatsappnumber', 'contact', 'contactnumber', 'cell', 'cellno'],
+      email: ['email', 'emailaddress', 'mail'],
+      company: ['company', 'companyname', 'brand', 'business', 'businessname', 'organization'],
+      source: ['source', 'leadsource'],
+      notes: ['notes', 'note', 'remarks', 'remark', 'comments', 'comment', 'details'],
+      date: ['date', 'added', 'addeddate', 'createdat', 'createddate', 'leaddate'],
+      status: ['status', 'leadstatus'],
+      services: ['services', 'service', 'servicestaken', 'package'],
+      total: ['total', 'totalamount', 'amount', 'price', 'dealamount', 'dealvalue', 'projectamount', 'projectvalue', 'bill', 'billamount', 'value', 'cost'],
+      paid: ['paid', 'paidamount', 'received', 'amountreceived', 'advance', 'advancepaid', 'payment', 'paidnow'],
+      paidInto: ['paidinto', 'paymentmethod', 'paymentaccount', 'receivedin', 'cashbank', 'bankcash', 'cashorbank', 'paidvia', 'method', 'account'],
+      projectStatus: ['projectstatus', 'productionstatus', 'production', 'projectstage', 'workstatus'],
+      dueDate: ['duedate', 'deadline', 'deliverydate', 'due', 'delivery'],
+      project: ['project', 'projecttitle', 'projectname', 'title'],
+      closedDate: ['closeddate', 'dealdate', 'closedon', 'paiddate', 'paymentdate', 'closed'],
     },
-    dates: ['date'],
-    template: { name: 'leads-template', head: ['Name', 'Phone', 'Email', 'Company', 'Source', 'Notes', 'Date'], rows: [['Ali Khan', '03001234567', 'ali@example.com', 'Khan Traders', 'Facebook', 'Wants a website', '01/12/2026']] },
+    dates: ['date', 'dueDate', 'closedDate'],
+    // Problems found in the preview (the server checks again)
+    check: (r) => {
+      if (!r.name) return 'name is missing';
+      const badDate = ['date', 'dueDate', 'closedDate'].find((f) => r[f] && !realDay(r[f]));
+      return badDate ? `${DATE_LABEL[badDate]} "${r[badDate]}" is not a valid date (use DD/MM/YYYY)` : '';
+    },
+    template: {
+      name: 'leads-template',
+      head: ['Name', 'Phone', 'Email', 'Company', 'Source', 'Notes', 'Date', 'Status', 'Services', 'Total', 'Paid', 'Paid Into', 'Project Status', 'Due Date', 'Project'],
+      rows: [
+        ['Ali Khan', '03001234567', 'ali@example.com', 'Khan Traders', 'Facebook', 'Wants a website', '01/12/2026', '', '', '', '', '', '', '', ''],
+        ['Sara Ahmed', '03111234567', '', 'Sara Boutique', 'Referral', '', '05/12/2026', 'Closed', 'Website:50000; SEO:20000', '', 30000, 'Bank', 'In process', '31/12/2026', 'Boutique website'],
+        ['Bilal Traders', '03221234567', '', 'Bilal Traders', 'WhatsApp', '', '10/12/2026', '', 'Logo design', 15000, 15000, 'Cash', 'Complete', '', ''],
+      ],
+    },
   },
   vouchers: {
     title: 'Import vouchers',
     path: '/accounts/vouchers/import',
+    required: ['date', 'type', 'account', 'amount'],
     help: 'One voucher per row. Type is Credit (money in) or Debit (money out). Account names or codes must match your Chart of Accounts. Cash/Bank is Cash in Hand when empty.',
     columns: {
       date: ['date'],
@@ -357,6 +392,7 @@ const IMPORTS = {
   chart: {
     title: 'Import accounts',
     path: '/accounts/chart/import',
+    required: ['name', 'type'],
     help: 'Type is asset, liability, equity, income or expense. Accounts that already exist are skipped. Opening balance is ignored for income and expense.',
     columns: {
       name: ['name', 'account', 'accountname'],
@@ -369,25 +405,48 @@ const IMPORTS = {
   },
 };
 
-// Turns the sheet into [{ row, name, phone, ... }] using the column titles in the first row
+// Turns the sheet into [{ row, name, phone, ... }] using the column titles.
+// The titles may sit a few rows down (title or blank rows above them are fine).
 function tableToRows(table, config) {
   const key = (h) => String(h ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
-  const header = (table[0] || []).map(key);
-  const index = {};
-  Object.entries(config.columns).forEach(([field, names]) => {
-    const i = header.findIndex((h) => names.includes(h));
-    if (i >= 0) index[field] = i;
-  });
+  const match = (cells) => {
+    const keys = (cells || []).map(key);
+    const found = {};
+    Object.entries(config.columns).forEach(([field, names]) => {
+      const i = keys.findIndex((h) => names.includes(h));
+      if (i >= 0) found[field] = i;
+    });
+    return found;
+  };
+  let head = 0;
+  let index = match(table[0]);
+  for (let r = 1; r < Math.min(table.length, 10); r++) {
+    const candidate = match(table[r]);
+    if (Object.keys(candidate).length > Object.keys(index).length) {
+      head = r;
+      index = candidate;
+    }
+  }
+
+  const titles = (table[head] || []).map((c, i) => [i, cleanCell(c)]).filter(([, c]) => c);
+  const used = new Set(Object.values(index));
   const rows = [];
-  table.slice(1).forEach((cells, n) => {
-    const obj = { row: n + 2 };
+  table.slice(head + 1).forEach((cells, n) => {
+    const obj = { row: head + n + 2 };
     Object.entries(index).forEach(([field, i]) => {
       const raw = cells[i];
-      obj[field] = config.dates.includes(field) ? cleanDate(raw) : field === 'phone' && typeof raw === 'number' && /^3\d{9}$/.test(String(raw)) ? `0${raw}` : cleanCell(raw);
+      if (config.dates.includes(field)) obj[field] = cleanDate(raw);
+      else if (field === 'phone' && typeof raw === 'number') obj[field] = /^3\d{9}$/.test(String(raw)) ? `0${raw}` : String(raw); // Excel drops the leading 0
+      else obj[field] = cleanCell(raw);
     });
     if (Object.entries(obj).some(([k, v]) => k !== 'row' && v !== '')) rows.push(obj); // skip empty rows
   });
-  return { rows, found: Object.keys(index) };
+  return {
+    rows,
+    found: Object.keys(index),
+    headers: titles.map(([, c]) => c),
+    ignored: titles.filter(([i]) => !used.has(i)).map(([, c]) => c),
+  };
 }
 
 function ImportButton({ kind, onDone }) {
@@ -397,12 +456,14 @@ function ImportButton({ kind, onDone }) {
   const [fileName, setFileName] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);
 
   const close = () => {
     setOpen(false);
     setParsed(null);
     setFileName('');
     setError('');
+    setResult(null);
   };
 
   const pick = async (e) => {
@@ -412,22 +473,36 @@ function ImportButton({ kind, onDone }) {
     if (!file) return;
     setFileName(file.name);
     try {
-      const result = tableToRows(await readTable(file), config);
-      if (!result.rows.length) throw new Error('No data rows found. The first row must contain the column titles (see the template).');
-      setParsed(result);
+      const table = tableToRows(await readTable(file), config);
+      const missing = (config.required || []).filter((f) => !table.found.includes(f));
+      if (missing.length) {
+        throw new Error(
+          `Column not found: ${missing.map(cap).join(', ')}. Titles in your file: ${table.headers.join(', ') || 'none'}. Please use the titles from the template.`
+        );
+      }
+      if (!table.rows.length) throw new Error('No data rows found below the column titles (see the template).');
+      const problems = config.check ? table.rows.map((r) => ({ row: r.row, reason: config.check(r) })).filter((x) => x.reason) : [];
+      setParsed({ ...table, problems });
     } catch (err) {
       setError(err.message || 'Could not read this file');
     }
   };
 
+  const bad = new Set((parsed?.problems || []).map((x) => x.row));
+  const ready = parsed ? (config.partial ? parsed.rows.filter((r) => !bad.has(r.row)) : parsed.rows) : [];
+
   const send = async () => {
     setBusy(true);
     setError('');
     try {
-      const done = await api(config.path, { method: 'POST', body: { rows: parsed.rows } });
-      notify.success(`${done.added} added${done.skipped ? `, ${done.skipped} skipped (already exist)` : ''}`);
+      const done = await api(config.path, { method: 'POST', body: { rows: ready } });
       onDone();
-      close();
+      if (done.failedCount || done.skipped) {
+        setResult(done);
+      } else {
+        notify.success(`${done.added} added${done.clients ? ` (${done.clients} as clients with projects)` : ''}`);
+        close();
+      }
     } catch (err) {
       if (!err.silent) setError(err.message);
     }
@@ -440,56 +515,116 @@ function ImportButton({ kind, onDone }) {
         Import from Excel
       </button>
       {open && (
-        <Modal title={config.title} subtitle="Excel (.xlsx) or CSV file" onClose={close}>
-          <div className="space-y-4">
-            <p className="text-sm text-slate-600">{config.help}</p>
-            <div className="flex flex-wrap items-center gap-2">
-              <button type="button" className={btnGhost} onClick={() => downloadCSV(config.template.name, config.template.head, config.template.rows)}>
-                Download template
-              </button>
-              <span className="text-xs text-slate-400">Columns: {config.template.head.join(', ')}</span>
+        <Modal title={config.title} subtitle="Excel (.xlsx) or CSV file" onClose={close} wide>
+          {result ? (
+            <div className="space-y-3">
+              <p className="rounded-xl bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800 ring-1 ring-inset ring-emerald-200">
+                {result.added} added{result.clients ? ` (${result.clients} as clients with projects)` : ''}
+              </p>
+              {result.skipped > 0 && (
+                <div className="rounded-xl bg-slate-50 px-4 py-3 text-xs text-slate-600 ring-1 ring-inset ring-slate-200">
+                  <p className="font-bold">{result.skipped} skipped (already exist)</p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                    {result.skippedRows.map((t) => (
+                      <li key={t}>{t}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {result.failedCount > 0 && (
+                <div className="rounded-xl bg-rose-50 px-4 py-3 text-xs text-rose-700 ring-1 ring-inset ring-rose-200">
+                  <p className="font-bold">{result.failedCount} row(s) not imported</p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                    {result.failed.map((f) => (
+                      <li key={f.row}>
+                        Row {f.row}: {f.reason}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mt-2">Fix these rows in your file and import again. Rows that were already imported will not be duplicated.</p>
+                </div>
+              )}
+              <div className="flex justify-end">
+                <button type="button" className={btnPrimary} onClick={close}>
+                  Done
+                </button>
+              </div>
             </div>
-            <input type="file" accept=".xlsx,.csv" className={inputCls} onChange={pick} />
+          ) : (
+            <div className="space-y-4">
+              <p className="text-sm text-slate-600">{config.help}</p>
+              {config.tips && (
+                <ul className="list-disc space-y-1 rounded-xl bg-slate-50 py-3 pl-8 pr-4 text-xs text-slate-600 ring-1 ring-inset ring-slate-200">
+                  {config.tips.map((t) => (
+                    <li key={t}>{t}</li>
+                  ))}
+                </ul>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className={btnGhost} onClick={() => downloadCSV(config.template.name, config.template.head, config.template.rows)}>
+                  Download template
+                </button>
+                <span className="text-xs text-slate-400">Columns: {config.template.head.join(', ')}</span>
+              </div>
+              <input type="file" accept=".xlsx,.csv" className={inputCls} onChange={pick} />
 
-            {error && <p className="rounded-xl bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700 ring-1 ring-inset ring-rose-200">{error}</p>}
+              {error && <p className="rounded-xl bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700 ring-1 ring-inset ring-rose-200">{error}</p>}
 
-            {parsed && (
-              <div className="space-y-3">
-                <p className="text-sm font-semibold text-slate-800">
-                  {fileName}: {parsed.rows.length} row(s) ready to import
-                </p>
-                <div className="overflow-x-auto rounded-xl border border-slate-200">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50">
-                      <tr>
-                        <th className="px-2 py-2">#</th>
-                        {parsed.found.map((f) => (
-                          <th key={f} className="px-2 py-2 capitalize">{f}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {parsed.rows.slice(0, 5).map((r) => (
-                        <tr key={r.row}>
-                          <td className="px-2 py-1.5 text-slate-400">{r.row}</td>
+              {parsed && (
+                <div className="space-y-3">
+                  <p className="text-sm font-semibold text-slate-800">
+                    {fileName}: {ready.length} row(s) ready to import
+                    {config.partial && parsed.problems.length > 0 && <span className="text-rose-600"> · {parsed.problems.length} with problems (will be skipped)</span>}
+                  </p>
+                  <p className="text-xs text-slate-500">Columns found: {parsed.found.join(', ')}</p>
+                  {parsed.ignored.length > 0 && (
+                    <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 ring-1 ring-inset ring-amber-200">
+                      Ignored columns (not in the template): {parsed.ignored.join(', ')}
+                    </p>
+                  )}
+                  {parsed.problems.length > 0 && (
+                    <ul className="list-disc space-y-0.5 rounded-lg bg-rose-50 py-2 pl-7 pr-3 text-xs text-rose-700 ring-1 ring-inset ring-rose-200">
+                      {parsed.problems.slice(0, 8).map((x) => (
+                        <li key={x.row}>
+                          Row {x.row}: {x.reason}
+                        </li>
+                      ))}
+                      {parsed.problems.length > 8 && <li>...and {parsed.problems.length - 8} more</li>}
+                    </ul>
+                  )}
+                  <div className="overflow-x-auto rounded-xl border border-slate-200">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50">
+                        <tr>
+                          <th className="px-2 py-2">#</th>
                           {parsed.found.map((f) => (
-                            <td key={f} className="max-w-[160px] truncate px-2 py-1.5">{r[f]}</td>
+                            <th key={f} className="px-2 py-2 capitalize">{f}</th>
                           ))}
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {parsed.rows.slice(0, 5).map((r) => (
+                          <tr key={r.row} className={bad.has(r.row) ? 'bg-rose-50/60' : ''}>
+                            <td className="px-2 py-1.5 text-slate-400">{r.row}</td>
+                            {parsed.found.map((f) => (
+                              <td key={f} className="max-w-[160px] truncate px-2 py-1.5">{r[f]}</td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {parsed.rows.length > 5 && <p className="text-xs text-slate-400">Showing the first 5 rows.</p>}
+                  <div className="flex justify-end gap-2">
+                    <button type="button" className={btnGhost} onClick={close}>Cancel</button>
+                    <button type="button" className={btnPrimary} disabled={busy || !ready.length} onClick={send}>
+                      {busy ? 'Importing...' : `Import ${ready.length} row(s)`}
+                    </button>
+                  </div>
                 </div>
-                {parsed.rows.length > 5 && <p className="text-xs text-slate-400">Showing the first 5 rows.</p>}
-                <div className="flex justify-end gap-2">
-                  <button type="button" className={btnGhost} onClick={close}>Cancel</button>
-                  <button type="button" className={btnPrimary} disabled={busy} onClick={send}>
-                    {busy ? 'Importing...' : `Import ${parsed.rows.length} row(s)`}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </Modal>
       )}
     </>
@@ -634,6 +769,12 @@ const ICONS = {
     </>
   ),
   shield: <path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" />,
+  briefcase: (
+    <>
+      <rect x="3" y="7" width="18" height="13" rx="2" />
+      <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M3 13h18" />
+    </>
+  ),
 };
 
 function Icon({ name, className = 'h-5 w-5' }) {
@@ -1087,16 +1228,32 @@ function LeadFormModal({ lead, onClose, onSaved }) {
     source: lead?.source || '',
     notes: lead?.notes || '',
   });
+  // "Already a client": the lead is closed straight away and shows up in Projects
+  const [isClient, setIsClient] = useState(false);
+  const [rows, setRows] = useState([{ name: '', price: '' }]);
+  const [paid, setPaid] = useState('');
+  const [accountId, setAccountId] = useState('acc-cash');
+  const [project, setProject] = useState({ status: 'accepted', dueDate: '', title: '' });
   const [saving, setSaving] = useState(false);
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+  const setRow = (i, k, v) => setRows(rows.map((r, idx) => (idx === i ? { ...r, [k]: v } : r)));
+  const total = rows.reduce((s, r) => s + (Number(r.price) || 0), 0);
+  const asClient = !lead && isClient;
 
   const submit = async (e) => {
     e.preventDefault();
+    let body = form;
+    if (asClient) {
+      const services = rows.filter((r) => r.name.trim());
+      if (!services.length) return notify.error('Add at least one service for the client');
+      if (total > 0 && (Number(paid) || 0) > total) return notify.error('Paid amount is more than the total');
+      body = { ...form, client: { services, paid: Number(paid) || 0, accountId, project } };
+    }
     setSaving(true);
     try {
       if (lead) await api(`/leads/${lead.id}`, { method: 'PUT', body: form });
-      else await api('/leads', { method: 'POST', body: form });
-      notify.success(lead ? 'Lead updated' : 'Lead added');
+      else await api('/leads', { method: 'POST', body });
+      notify.success(lead ? 'Lead updated' : asClient ? 'Client added to Projects' : 'Lead added');
       onSaved();
       onClose();
     } catch (err) {
@@ -1106,7 +1263,12 @@ function LeadFormModal({ lead, onClose, onSaved }) {
   };
 
   return (
-    <Modal title={lead ? 'Edit lead' : 'Add new lead'} subtitle={lead ? undefined : 'Follow-up Day 1 starts today'} onClose={onClose}>
+    <Modal
+      title={lead ? 'Edit lead' : 'Add new lead'}
+      subtitle={lead ? undefined : asClient ? 'Added as a closed client with a project' : 'Follow-up Day 1 starts today'}
+      onClose={onClose}
+      wide={asClient}
+    >
       <form onSubmit={submit} className="space-y-4">
         <Field label="Name *">
           <input className={inputCls} value={form.name} onChange={set('name')} required autoFocus />
@@ -1128,12 +1290,77 @@ function LeadFormModal({ lead, onClose, onSaved }) {
         <Field label="Notes">
           <textarea rows={3} className={inputCls} value={form.notes} onChange={set('notes')} />
         </Field>
+
+        {!lead && (
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
+            <label className="flex cursor-pointer items-start gap-3">
+              <input type="checkbox" className="mt-0.5 h-4 w-4 rounded border-slate-300" checked={isClient} onChange={(e) => setIsClient(e.target.checked)} />
+              <span>
+                <span className="block text-sm font-bold text-slate-800">Already a client? Add with project</span>
+                <span className="block text-xs text-slate-500">The deal is closed straight away and the project appears on the Projects board.</span>
+              </span>
+            </label>
+
+            {isClient && (
+              <div className="mt-4 space-y-4 border-t border-slate-200 pt-4">
+                <SubHeading>Services taken</SubHeading>
+                {rows.map((r, i) => (
+                  <div key={i} className="grid grid-cols-12 gap-2">
+                    <input className={`${inputCls} col-span-7`} placeholder="Service name" value={r.name} onChange={(e) => setRow(i, 'name', e.target.value)} />
+                    <input type="number" min="0" className={`${inputCls} col-span-4`} placeholder="Price" value={r.price} onChange={(e) => setRow(i, 'price', e.target.value)} />
+                    <button type="button" className="col-span-1 rounded-lg text-slate-300 transition hover:bg-rose-50 hover:text-rose-600" onClick={() => setRows(rows.length > 1 ? rows.filter((_, idx) => idx !== i) : rows)}>
+                      <Icon name="x" className="mx-auto h-4 w-4" />
+                    </button>
+                  </div>
+                ))}
+                <button type="button" className="inline-flex items-center gap-1 text-sm font-semibold text-indigo-600 hover:underline" onClick={() => setRows([...rows, { name: '', price: '' }])}>
+                  <Icon name="plus" className="h-4 w-4" /> Add another service
+                </button>
+
+                <div className="grid gap-3 rounded-2xl bg-white p-4 ring-1 ring-inset ring-slate-200 sm:grid-cols-4">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-500">Total</p>
+                    <p className="tnum text-lg font-bold text-slate-900">{money(total)}</p>
+                  </div>
+                  <Field label="Paid now">
+                    <input type="number" min="0" className={inputCls} value={paid} onChange={(e) => setPaid(e.target.value)} placeholder="0" />
+                  </Field>
+                  <Field label="Paid into">
+                    <PaidIntoSelect value={accountId} onChange={setAccountId} />
+                  </Field>
+                  <div>
+                    <p className="text-xs font-semibold text-slate-500">Pending</p>
+                    <p className="tnum text-lg font-bold text-amber-600">{money(Math.max(total - (Number(paid) || 0), 0))}</p>
+                  </div>
+                </div>
+
+                <SubHeading>Project</SubHeading>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Project status">
+                    <select className={inputCls} value={project.status} onChange={(e) => setProject({ ...project, status: e.target.value })}>
+                      {PROJECT_COLUMNS.map((c) => (
+                        <option key={c.id} value={c.id}>{c.label}</option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Due date">
+                    <input type="date" className={inputCls} value={project.dueDate} onChange={(e) => setProject({ ...project, dueDate: e.target.value })} />
+                  </Field>
+                </div>
+                <Field label="Project title (optional)" hint="Empty = the service names are used">
+                  <input className={inputCls} value={project.title} onChange={(e) => setProject({ ...project, title: e.target.value })} placeholder="e.g. Boutique website" />
+                </Field>
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="flex justify-end gap-2 pt-2">
           <button type="button" className={btnGhost} onClick={onClose}>
             Cancel
           </button>
           <button className={btnPrimary} disabled={saving}>
-            {saving ? 'Saving...' : lead ? 'Save changes' : 'Add lead'}
+            {saving ? 'Saving...' : lead ? 'Save changes' : asClient ? 'Add client' : 'Add lead'}
           </button>
         </div>
       </form>
@@ -3119,12 +3346,285 @@ function Settings({ user }) {
 }
 
 /* ========================================================================== */
+/*                         Projects (production board)                         */
+/* ========================================================================== */
+
+// Every closed client is a project: Accepted -> In process -> Complete
+const PROJECT_COLUMNS = [
+  { id: 'accepted', label: 'Accepted', hint: 'Deal closed, work not started', dot: 'bg-sky-500', badge: 'bg-sky-50 text-sky-700 ring-sky-600/20' },
+  { id: 'in-process', label: 'In process', hint: 'Work is running', dot: 'bg-amber-500', badge: 'bg-amber-50 text-amber-700 ring-amber-600/20' },
+  { id: 'complete', label: 'Complete', hint: 'Delivered to the client', dot: 'bg-emerald-500', badge: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20' },
+];
+
+const btnSm = 'inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition focus:outline-none focus:ring-4 disabled:cursor-not-allowed disabled:opacity-50';
+
+const projectDate = (ymd) => fmtDate(`${ymd}T12:00:00`);
+const isOverdue = (lead) => !!lead.project.dueDate && lead.project.dueDate < todayInput() && lead.project.status !== 'complete';
+
+function ProjectBadge({ status }) {
+  const col = PROJECT_COLUMNS.find((c) => c.id === status) || PROJECT_COLUMNS[0];
+  return (
+    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${col.badge}`}>
+      <span className={`h-1.5 w-1.5 rounded-full ${col.dot}`} />
+      {col.label}
+    </span>
+  );
+}
+
+function ProjectModal({ lead, onClose, onSaved, onOpenLead }) {
+  const p = lead.project;
+  const [form, setForm] = useState({ status: p.status, title: p.title, dueDate: p.dueDate, notes: p.notes });
+  const [saving, setSaving] = useState(false);
+  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await api(`/leads/${lead.id}/project`, { method: 'PUT', body: form });
+      notify.success('Project updated');
+      onSaved();
+      onClose();
+    } catch (err) {
+      fail(err);
+    }
+    setSaving(false);
+  };
+
+  return (
+    <Modal title={lead.company || lead.name} subtitle={`Client: ${lead.name}`} onClose={onClose} wide>
+      <div className="mb-5 flex flex-wrap items-center gap-3">
+        <Avatar name={lead.name} size="lg" />
+        <div className="flex flex-wrap items-center gap-2">
+          <ProjectBadge status={p.status} />
+          {isOverdue(lead) && (
+            <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-xs font-semibold text-rose-700 ring-1 ring-inset ring-rose-600/20">Overdue</span>
+          )}
+        </div>
+        <ContactButtons phone={lead.phone} className="ml-auto" />
+      </div>
+
+      <div className="mb-5 grid grid-cols-3 gap-3">
+        <StatCard label="Total" value={money(lead.totalAmount)} />
+        <StatCard label="Paid" value={money(lead.paid)} tone="green" />
+        <StatCard label="Pending" value={money(lead.pending)} tone={lead.pending > 0 ? 'amber' : 'green'} />
+      </div>
+
+      {lead.services.length > 0 && (
+        <div className="mb-5">
+          <SubHeading>Services</SubHeading>
+          <div className="flex flex-wrap gap-2">
+            {lead.services.map((s) => (
+              <span key={s.id} className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
+                {s.name} · {money(s.price)}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {(p.startedAt || p.completedAt) && (
+        <p className="mb-5 flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-500">
+          {p.startedAt && <span>Started: <b className="text-slate-700">{fmtDate(p.startedAt)}</b></span>}
+          {p.completedAt && <span>Completed: <b className="text-slate-700">{fmtDate(p.completedAt)}</b></span>}
+        </p>
+      )}
+
+      <form onSubmit={submit} className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Status">
+            <select className={inputCls} value={form.status} onChange={set('status')}>
+              {PROJECT_COLUMNS.map((c) => (
+                <option key={c.id} value={c.id}>{c.label}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Due date">
+            <input type="date" className={inputCls} value={form.dueDate} onChange={set('dueDate')} />
+          </Field>
+        </div>
+        <Field label="Project title">
+          <input className={inputCls} value={form.title} onChange={set('title')} placeholder="e.g. Website + SEO package" />
+        </Field>
+        <Field label="Production notes">
+          <textarea rows={4} className={inputCls} value={form.notes} onChange={set('notes')} placeholder="Progress, files, what the client approved..." />
+        </Field>
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
+          <button type="button" className={btnGhost} onClick={() => { onClose(); onOpenLead(lead.id); }}>
+            Open lead
+          </button>
+          <button type="button" className={btnGhost} onClick={onClose}>
+            Cancel
+          </button>
+          <button className={btnPrimary} disabled={saving}>
+            {saving ? 'Saving...' : 'Save project'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function ProjectCard({ lead, onDetails, onMove, busy }) {
+  const p = lead.project;
+  const overdue = isOverdue(lead);
+  return (
+    <div className={`${cardCls} p-4 transition hover:-translate-y-0.5 hover:border-indigo-200 hover:shadow-md`}>
+      <button type="button" onClick={() => onDetails(lead)} className="block w-full text-left">
+        <div className="flex items-start gap-3">
+          <Avatar name={lead.name} />
+          <div className="min-w-0 flex-1">
+            <p className="truncate font-semibold text-slate-900">{lead.company || lead.name}</p>
+            <p className="truncate text-sm text-slate-500">{lead.company ? lead.name : lead.phone || '—'}</p>
+          </div>
+        </div>
+        <p className="mt-3 line-clamp-2 text-sm font-medium text-slate-700">{p.title || 'No services added'}</p>
+      </button>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+        {p.dueDate && (
+          <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold ring-1 ring-inset ${overdue ? 'bg-rose-50 text-rose-700 ring-rose-600/20' : 'bg-slate-100 text-slate-600 ring-slate-300'}`}>
+            <Icon name="calendar" className="h-3 w-3" />
+            {overdue ? 'Overdue · ' : 'Due '}
+            {projectDate(p.dueDate)}
+          </span>
+        )}
+        <span className={`tnum inline-flex rounded-full px-2.5 py-0.5 font-semibold ring-1 ring-inset ${lead.pending > 0 ? 'bg-amber-50 text-amber-700 ring-amber-600/20' : 'bg-emerald-50 text-emerald-700 ring-emerald-600/20'}`}>
+          {lead.pending > 0 ? `Pending ${money(lead.pending)}` : 'Fully paid'}
+        </span>
+      </div>
+
+      <div className="mt-4 flex flex-wrap gap-2">
+        {p.status === 'accepted' && (
+          <button type="button" disabled={busy} onClick={() => onMove(lead, 'in-process')} className={`${btnSm} bg-indigo-600 text-white hover:bg-indigo-700 focus:ring-indigo-500/30`}>
+            Start work
+          </button>
+        )}
+        {p.status === 'in-process' && (
+          <>
+            <button type="button" disabled={busy} onClick={() => onMove(lead, 'complete')} className={`${btnSm} bg-emerald-600 text-white hover:bg-emerald-700 focus:ring-emerald-500/30`}>
+              <Icon name="check" className="h-3.5 w-3.5" /> Mark complete
+            </button>
+            <button type="button" disabled={busy} onClick={() => onMove(lead, 'accepted')} className={`${btnSm} border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 focus:ring-slate-200`}>
+              Back
+            </button>
+          </>
+        )}
+        {p.status === 'complete' && (
+          <button type="button" disabled={busy} onClick={() => onMove(lead, 'in-process')} className={`${btnSm} border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 focus:ring-slate-200`}>
+            Re-open
+          </button>
+        )}
+        <button type="button" onClick={() => onDetails(lead)} className={`${btnSm} border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 focus:ring-slate-200`}>
+          Details
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Projects({ refreshKey, onOpen, onChanged }) {
+  const [list, setList] = useState([]);
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState(null);
+  const [selected, setSelected] = useState(null);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      api('/projects?' + new URLSearchParams({ search }))
+        .then(setList)
+        .catch(fail)
+        .finally(() => setLoading(false));
+    }, 200);
+    return () => clearTimeout(t);
+  }, [search, refreshKey]);
+
+  const move = async (lead, status) => {
+    setBusyId(lead.id);
+    try {
+      await api(`/leads/${lead.id}/project`, { method: 'PUT', body: { status } });
+      notify.success(status === 'complete' ? 'Project marked complete' : status === 'in-process' ? 'Project is in process' : 'Moved to accepted');
+      onChanged();
+    } catch (e) {
+      fail(e);
+    }
+    setBusyId(null);
+  };
+
+  const count = (id) => list.filter((l) => l.project.status === id).length;
+  const overdue = list.filter(isOverdue).length;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="relative sm:w-80">
+          <Icon name="search" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input className={`${inputCls} pl-10`} placeholder="Search client, company, project..." value={search} onChange={(e) => setSearch(e.target.value)} />
+        </div>
+        <ExportButton
+          name="projects"
+          head={['Client', 'Company', 'Phone', 'Project', 'Status', 'Due date', 'Started', 'Completed', 'Total', 'Paid', 'Pending', 'Notes']}
+          rows={list.map((l) => [
+            l.name, l.company, l.phone, l.project.title, PROJECT_COLUMNS.find((c) => c.id === l.project.status)?.label,
+            l.project.dueDate, l.project.startedAt ? l.project.startedAt.slice(0, 10) : '', l.project.completedAt ? l.project.completedAt.slice(0, 10) : '',
+            l.totalAmount, l.paid, l.pending, l.project.notes,
+          ])}
+        />
+      </div>
+
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <StatCard label="All projects" value={list.length} icon="briefcase" />
+        <StatCard label="Accepted" value={count('accepted')} tone="indigo" icon="inbox" />
+        <StatCard label="In process" value={count('in-process')} tone="amber" icon="clock" />
+        <StatCard label="Complete" value={count('complete')} tone="green" icon="check" hint={overdue ? `${overdue} overdue` : undefined} />
+      </div>
+
+      {loading ? (
+        <Spinner />
+      ) : list.length === 0 && !search ? (
+        <Empty text="No projects yet. When a lead is closed, it appears here as Accepted." icon="briefcase" />
+      ) : (
+        <div className="grid gap-5 lg:grid-cols-3">
+          {PROJECT_COLUMNS.map((col) => {
+            const items = list.filter((l) => l.project.status === col.id);
+            return (
+              <section key={col.id} className="rounded-2xl bg-slate-100/70 p-3">
+                <div className="mb-3 flex items-center justify-between px-1">
+                  <div>
+                    <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                      <span className={`h-2.5 w-2.5 rounded-full ${col.dot}`} /> {col.label}
+                    </h3>
+                    <p className="text-xs text-slate-500">{col.hint}</p>
+                  </div>
+                  <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-bold text-slate-600 ring-1 ring-inset ring-slate-200">{items.length}</span>
+                </div>
+                <div className="space-y-3">
+                  {items.length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-slate-300 py-8 text-center text-sm text-slate-400">Nothing here</p>
+                  ) : (
+                    items.map((l) => <ProjectCard key={l.id} lead={l} busy={busyId === l.id} onMove={move} onDetails={setSelected} />)
+                  )}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      )}
+
+      {selected && <ProjectModal lead={selected} onClose={() => setSelected(null)} onSaved={onChanged} onOpenLead={onOpen} />}
+    </div>
+  );
+}
+
+/* ========================================================================== */
 /*                                  App shell                                  */
 /* ========================================================================== */
 
 const PAGES = {
   dashboard: { label: 'Dashboard', icon: 'dashboard', sub: "Overview of your leads and today's follow-ups" },
   leads: { label: 'Leads', icon: 'users', sub: 'Add leads, follow up daily, pitch and close' },
+  projects: { label: 'Projects', icon: 'briefcase', sub: 'Production board: accepted, in-process and complete projects' },
   accounts: { label: 'Accounts', icon: 'book', sub: 'Vouchers, ledgers and financial reports', adminOnly: true },
   settings: { label: 'Settings', icon: 'settings', sub: 'Your account and team' },
 };
@@ -3206,6 +3706,7 @@ function Shell({ user, onLogout }) {
 
         {page === 'dashboard' && <Dashboard user={user} refreshKey={refreshKey} onOpen={setOpenLeadId} />}
         {page === 'leads' && <Leads refreshKey={refreshKey} onOpen={setOpenLeadId} onChanged={onChanged} />}
+        {page === 'projects' && <Projects refreshKey={refreshKey} onOpen={setOpenLeadId} onChanged={onChanged} />}
         {page === 'accounts' && user.role === 'admin' && <Accounts refreshKey={refreshKey} onChanged={onChanged} onOpenLead={setOpenLeadId} />}
         {page === 'settings' && <Settings user={user} />}
       </main>
