@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "main": "server.js",
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=20.19.0" },
   "scripts": { "start": "node server.js", "migrate": "node migrate.js" },
   "dependencies": {
     "cors": "^2.8.5",
@@ -11,6 +11,6 @@
     "express": "^5.1.0",
     "express-rate-limit": "^8.0.0",
     "helmet": "^8.0.0",
-    "mongodb": "^6.0.0"
+    "mongodb": "^7.10.1"
   }
 }
