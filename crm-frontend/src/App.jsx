@@ -6,7 +6,7 @@
  * Roles:   admin = everything | staff = Leads only (no Accounts / Team)
  * Pages:   Dashboard | Leads | Projects | Accounts (admin) | Settings
  */
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
@@ -330,7 +330,18 @@ const IMPORTS = {
     partial: true, // rows with a problem are skipped, the rest are imported
     required: ['name'],
     help: 'Only Name is required. Download the template, fill it in Excel and upload it here.',
+    quick: true, // one line = "Company name, phone"
+    simpleTemplate: {
+      name: 'leads-simple-template',
+      head: ['Company', 'Phone'],
+      rows: [
+        ['Khan Traders', '03001234567'],
+        ['Ali Electronics', '0321-7654321'],
+        ['Bilal Store', '+92 333 1112223'],
+      ],
+    },
     tips: [
+      'Easiest: a file with only two columns, Company and Phone (use the simple template). A file without any titles also works: each row is "company, phone".',
       'New lead: fill Name (and Phone, Company...). Leave Status empty.',
       'Client with a project: also fill Services, Paid and Project Status. Services can be "Website:50000; SEO:20000" (name:price, separated by ;) or just names with the amount in Total.',
       'Status: New, Pitched, Closed or Lost. Project Status: Accepted, In process or Complete. Paid Into: Cash or Bank.',
@@ -449,6 +460,77 @@ function tableToRows(table, config) {
   };
 }
 
+// ---- Quick import: one line = "Company name, phone" (any order, any separator) ----
+const PHONE_RE = /\+?\d[\d\s().-]{7,}\d/g;
+const PHONE_LABEL_RE = /\b(?:phone|ph|mob|mobile|cell|tel|contact|whatsapp|no|number)\s*[:#.-]?\s*$/i;
+
+function quickLine(line, row) {
+  const text = String(line ?? '').replace(/^\s*\d{1,3}[.)]\s+/, '').trim(); // "1. " numbering
+  if (!text) return null;
+
+  const phones = [];
+  for (const m of text.match(PHONE_RE) || []) {
+    let raw = m;
+    let digits = raw.replace(/\D/g, '');
+    // "Shop 12 0300 1234567": a number glued in front of the phone belongs to the name
+    if (!/^(\+|(00)?92)/.test(raw.replace(/\s/g, ''))) {
+      while (digits.length > 11 && raw.includes(' ')) {
+        raw = raw.slice(raw.indexOf(' ') + 1);
+        digits = raw.replace(/\D/g, '');
+      }
+    }
+    if (digits.length >= 10 && digits.length <= 15) phones.push({ raw, digits });
+  }
+
+  let name = text;
+  phones.forEach((p) => {
+    name = name.replace(p.raw, ' ');
+  });
+  name = name
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,;|:\-\u2013\u2014]+|[\s,;|:\-\u2013\u2014]+$/g, '')
+    .replace(PHONE_LABEL_RE, '')
+    .replace(/[\s,;|:\-\u2013\u2014]+$/g, '')
+    .trim();
+
+  let phone = '';
+  let problem = '';
+  if (phones.length) {
+    const first = phones[0];
+    const plus = first.raw.trim().startsWith('+');
+    phone = (plus ? '+' : '') + first.digits;
+    if (!plus && first.digits.length === 10 && first.digits.startsWith('3')) phone = `0${first.digits}`; // Excel drops the 0
+    if (/^03/.test(first.digits) && first.digits.length !== 11) problem = `phone ${phone} looks incomplete (mobile numbers are 11 digits: 03XX XXXXXXX)`;
+  } else if (/\d{7,}/.test(name.replace(/[\s().-]/g, ''))) {
+    problem = 'the phone number looks incomplete or wrong';
+  }
+  if (!name) problem = problem || 'company name is missing';
+  return { row, name, phone, problem };
+}
+
+// Pasted text (or a file without titles) -> same shape as tableToRows(), so the preview and import are shared
+function quickTable(text) {
+  const rows = [];
+  const problems = [];
+  String(text ?? '')
+    .split(/\r?\n/)
+    .forEach((line, i) => {
+      const r = quickLine(line, i + 1);
+      if (!r) return;
+      rows.push({ row: r.row, name: r.name, phone: r.phone });
+      if (r.problem) problems.push({ row: r.row, reason: r.problem });
+    });
+  return rows.length ? { rows, found: ['name', 'phone'], headers: [], ignored: [], problems } : null;
+}
+
+const quickFromTable = (table) => quickTable(table.map((cells) => cells.map(cleanCell).filter(Boolean).join(', ')).join('\n'));
+
+// A file with a Company column but no Name column: the company is the lead's name
+function companyAsName(table) {
+  const rows = table.rows.map((r) => ({ ...r, name: r.company, company: '' }));
+  return { ...table, rows, found: ['name', ...table.found.filter((f) => f !== 'company' && f !== 'name')] };
+}
+
 function ImportButton({ kind, onDone }) {
   const config = IMPORTS[kind];
   const [open, setOpen] = useState(false);
@@ -457,6 +539,8 @@ function ImportButton({ kind, onDone }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
+  const [mode, setMode] = useState(config.quick ? 'list' : 'file');
+  const [pasted, setPasted] = useState('');
 
   const close = () => {
     setOpen(false);
@@ -464,6 +548,7 @@ function ImportButton({ kind, onDone }) {
     setFileName('');
     setError('');
     setResult(null);
+    setPasted('');
   };
 
   const pick = async (e) => {
@@ -473,7 +558,12 @@ function ImportButton({ kind, onDone }) {
     if (!file) return;
     setFileName(file.name);
     try {
-      const table = tableToRows(await readTable(file), config);
+      const raw = await readTable(file);
+      let table = tableToRows(raw, config);
+      if (config.quick) {
+        if (!table.found.length) table = quickFromTable(raw) || table; // no titles at all: each row is "company, phone"
+        else if (!table.found.includes('name') && table.found.includes('company')) table = companyAsName(table);
+      }
       const missing = (config.required || []).filter((f) => !table.found.includes(f));
       if (missing.length) {
         throw new Error(
@@ -481,15 +571,17 @@ function ImportButton({ kind, onDone }) {
         );
       }
       if (!table.rows.length) throw new Error('No data rows found below the column titles (see the template).');
-      const problems = config.check ? table.rows.map((r) => ({ row: r.row, reason: config.check(r) })).filter((x) => x.reason) : [];
+      const problems = table.problems || (config.check ? table.rows.map((r) => ({ row: r.row, reason: config.check(r) })).filter((x) => x.reason) : []);
       setParsed({ ...table, problems });
     } catch (err) {
       setError(err.message || 'Could not read this file');
     }
   };
 
-  const bad = new Set((parsed?.problems || []).map((x) => x.row));
-  const ready = parsed ? (config.partial ? parsed.rows.filter((r) => !bad.has(r.row)) : parsed.rows) : [];
+  const listView = useMemo(() => (config.quick ? quickTable(pasted) : null), [config.quick, pasted]);
+  const view = mode === 'list' ? listView : parsed;
+  const bad = new Set((view?.problems || []).map((x) => x.row));
+  const ready = view ? (config.partial ? view.rows.filter((r) => !bad.has(r.row)) : view.rows) : [];
 
   const send = async () => {
     setBusy(true);
@@ -552,44 +644,81 @@ function ImportButton({ kind, onDone }) {
             </div>
           ) : (
             <div className="space-y-4">
-              <p className="text-sm text-slate-600">{config.help}</p>
-              {config.tips && (
-                <ul className="list-disc space-y-1 rounded-xl bg-slate-50 py-3 pl-8 pr-4 text-xs text-slate-600 ring-1 ring-inset ring-slate-200">
-                  {config.tips.map((t) => (
-                    <li key={t}>{t}</li>
-                  ))}
-                </ul>
+              {config.quick && (
+                <Tabs
+                  tabs={[
+                    { id: 'list', label: 'Paste list (easiest)' },
+                    { id: 'file', label: 'Excel / CSV file' },
+                  ]}
+                  value={mode}
+                  onChange={(m) => {
+                    setMode(m);
+                    setError('');
+                  }}
+                />
               )}
-              <div className="flex flex-wrap items-center gap-2">
-                <button type="button" className={btnGhost} onClick={() => downloadCSV(config.template.name, config.template.head, config.template.rows)}>
-                  Download template
-                </button>
-                <span className="text-xs text-slate-400">Columns: {config.template.head.join(', ')}</span>
-              </div>
-              <input type="file" accept=".xlsx,.csv" className={inputCls} onChange={pick} />
+
+              {mode === 'list' ? (
+                <div className="space-y-2">
+                  <p className="text-sm text-slate-600">
+                    One lead per line: <b>company name, phone number</b>. Copy from Excel, WhatsApp or notes and paste here.
+                  </p>
+                  <textarea
+                    rows={8}
+                    className={`${inputCls} font-mono`}
+                    value={pasted}
+                    onChange={(e) => setPasted(e.target.value)}
+                    placeholder={'Khan Traders, 0300 1234567\nAli Electronics 0321-7654321\n+92 333 1112223 Bilal Store'}
+                  />
+                  <p className="text-xs text-slate-400">The order does not matter, and you can separate with a comma, space, tab or dash. The company name becomes the lead name.</p>
+                </div>
+              ) : (
+                <>
+                  <p className="text-sm text-slate-600">{config.help}</p>
+                  {config.tips && (
+                    <ul className="list-disc space-y-1 rounded-xl bg-slate-50 py-3 pl-8 pr-4 text-xs text-slate-600 ring-1 ring-inset ring-slate-200">
+                      {config.tips.map((t) => (
+                        <li key={t}>{t}</li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {config.simpleTemplate && (
+                      <button type="button" className={btnGhost} onClick={() => downloadCSV(config.simpleTemplate.name, config.simpleTemplate.head, config.simpleTemplate.rows)}>
+                        Simple template (Company, Phone)
+                      </button>
+                    )}
+                    <button type="button" className={btnGhost} onClick={() => downloadCSV(config.template.name, config.template.head, config.template.rows)}>
+                      {config.simpleTemplate ? 'Full template' : 'Download template'}
+                    </button>
+                  </div>
+                  <p className="text-xs text-slate-400">Full template columns: {config.template.head.join(', ')}</p>
+                  <input type="file" accept=".xlsx,.csv" className={inputCls} onChange={pick} />
+                </>
+              )}
 
               {error && <p className="rounded-xl bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700 ring-1 ring-inset ring-rose-200">{error}</p>}
 
-              {parsed && (
+              {view && (
                 <div className="space-y-3">
                   <p className="text-sm font-semibold text-slate-800">
-                    {fileName}: {ready.length} row(s) ready to import
-                    {config.partial && parsed.problems.length > 0 && <span className="text-rose-600"> · {parsed.problems.length} with problems (will be skipped)</span>}
+                    {mode === 'list' ? 'Pasted list' : fileName}: {ready.length} row(s) ready to import
+                    {config.partial && view.problems.length > 0 && <span className="text-rose-600"> · {view.problems.length} with problems (will be skipped)</span>}
                   </p>
-                  <p className="text-xs text-slate-500">Columns found: {parsed.found.join(', ')}</p>
-                  {parsed.ignored.length > 0 && (
+                  <p className="text-xs text-slate-500">Columns found: {view.found.join(', ')}</p>
+                  {view.ignored.length > 0 && (
                     <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 ring-1 ring-inset ring-amber-200">
-                      Ignored columns (not in the template): {parsed.ignored.join(', ')}
+                      Ignored columns (not in the template): {view.ignored.join(', ')}
                     </p>
                   )}
-                  {parsed.problems.length > 0 && (
+                  {view.problems.length > 0 && (
                     <ul className="list-disc space-y-0.5 rounded-lg bg-rose-50 py-2 pl-7 pr-3 text-xs text-rose-700 ring-1 ring-inset ring-rose-200">
-                      {parsed.problems.slice(0, 8).map((x) => (
+                      {view.problems.slice(0, 8).map((x) => (
                         <li key={x.row}>
                           Row {x.row}: {x.reason}
                         </li>
                       ))}
-                      {parsed.problems.length > 8 && <li>...and {parsed.problems.length - 8} more</li>}
+                      {view.problems.length > 8 && <li>...and {view.problems.length - 8} more</li>}
                     </ul>
                   )}
                   <div className="overflow-x-auto rounded-xl border border-slate-200">
@@ -597,16 +726,16 @@ function ImportButton({ kind, onDone }) {
                       <thead className="bg-slate-50">
                         <tr>
                           <th className="px-2 py-2">#</th>
-                          {parsed.found.map((f) => (
+                          {view.found.map((f) => (
                             <th key={f} className="px-2 py-2 capitalize">{f}</th>
                           ))}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {parsed.rows.slice(0, 5).map((r) => (
+                        {view.rows.slice(0, 5).map((r) => (
                           <tr key={r.row} className={bad.has(r.row) ? 'bg-rose-50/60' : ''}>
                             <td className="px-2 py-1.5 text-slate-400">{r.row}</td>
-                            {parsed.found.map((f) => (
+                            {view.found.map((f) => (
                               <td key={f} className="max-w-[160px] truncate px-2 py-1.5">{r[f]}</td>
                             ))}
                           </tr>
@@ -614,7 +743,7 @@ function ImportButton({ kind, onDone }) {
                       </tbody>
                     </table>
                   </div>
-                  {parsed.rows.length > 5 && <p className="text-xs text-slate-400">Showing the first 5 rows.</p>}
+                  {view.rows.length > 5 && <p className="text-xs text-slate-400">Showing the first 5 rows.</p>}
                   <div className="flex justify-end gap-2">
                     <button type="button" className={btnGhost} onClick={close}>Cancel</button>
                     <button type="button" className={btnPrimary} disabled={busy || !ready.length} onClick={send}>
@@ -1179,13 +1308,13 @@ function AuthScreen({ hasUsers, serverError, onRetry, onAuthed }) {
                 <Field label="Email">
                   <div className="relative">
                     <Icon name="mail" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                    <input type="email" className={`${inputCls} pl-10`} value={form.email} onChange={set('email')} placeholder="you@company.com" required autoFocus={!setup} />
+                    <input type="email" className={`${inputCls} pl-10`} value={form.email} onChange={set('email')} placeholder="you@company.com" required autoFocus={!setup} autoComplete="username" maxLength={254} />
                   </div>
                 </Field>
                 <Field label="Password" hint={setup ? 'At least 8 characters' : undefined}>
                   <div className="relative">
                     <Icon name="lock" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                    <input type={show ? 'text' : 'password'} className={`${inputCls} px-10`} value={form.password} onChange={set('password')} placeholder="••••••••" required />
+                    <input type={show ? 'text' : 'password'} className={`${inputCls} px-10`} value={form.password} onChange={set('password')} placeholder="••••••••" required autoComplete={setup ? 'new-password' : 'current-password'} maxLength={128} />
                     <button type="button" onClick={() => setShow(!show)} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600" aria-label="Show password">
                       <Icon name={show ? 'eyeOff' : 'eye'} className="h-4 w-4" />
                     </button>
@@ -1195,7 +1324,7 @@ function AuthScreen({ hasUsers, serverError, onRetry, onAuthed }) {
                   <Field label="Confirm password">
                     <div className="relative">
                       <Icon name="lock" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                      <input type={show ? 'text' : 'password'} className={`${inputCls} pl-10`} value={form.confirm} onChange={set('confirm')} placeholder="••••••••" required />
+                      <input type={show ? 'text' : 'password'} className={`${inputCls} pl-10`} value={form.confirm} onChange={set('confirm')} placeholder="••••••••" required autoComplete="new-password" maxLength={128} />
                     </div>
                   </Field>
                 )}
@@ -3248,14 +3377,14 @@ function Settings({ user }) {
         <SubHeading>Change password</SubHeading>
         <form onSubmit={changePassword} className="space-y-3">
           <Field label="Current password">
-            <input type="password" className={inputCls} value={pw.currentPassword} onChange={(e) => setPw({ ...pw, currentPassword: e.target.value })} required />
+            <input type="password" className={inputCls} value={pw.currentPassword} onChange={(e) => setPw({ ...pw, currentPassword: e.target.value })} required autoComplete="current-password" maxLength={128} />
           </Field>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="New password">
-              <input type="password" className={inputCls} value={pw.newPassword} onChange={(e) => setPw({ ...pw, newPassword: e.target.value })} required />
+              <input type="password" className={inputCls} value={pw.newPassword} onChange={(e) => setPw({ ...pw, newPassword: e.target.value })} required autoComplete="new-password" maxLength={128} />
             </Field>
             <Field label="Confirm new password">
-              <input type="password" className={inputCls} value={pw.confirm} onChange={(e) => setPw({ ...pw, confirm: e.target.value })} required />
+              <input type="password" className={inputCls} value={pw.confirm} onChange={(e) => setPw({ ...pw, confirm: e.target.value })} required autoComplete="new-password" maxLength={128} />
             </Field>
           </div>
           <button className={btnPrimary}>Update password</button>
@@ -3288,7 +3417,7 @@ function Settings({ user }) {
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Name"><input className={inputCls} value={member.name} onChange={(e) => setMember({ ...member, name: e.target.value })} required /></Field>
               <Field label="Email"><input type="email" className={inputCls} value={member.email} onChange={(e) => setMember({ ...member, email: e.target.value })} required /></Field>
-              <Field label="Password"><input type="password" className={inputCls} value={member.password} onChange={(e) => setMember({ ...member, password: e.target.value })} required /></Field>
+              <Field label="Password"><input type="password" className={inputCls} value={member.password} onChange={(e) => setMember({ ...member, password: e.target.value })} required autoComplete="new-password" maxLength={128} /></Field>
               <Field label="Role">
                 <select className={inputCls} value={member.role} onChange={(e) => setMember({ ...member, role: e.target.value })}>
                   <option value="staff">Staff (Leads only)</option>
