@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 /**
  * Delta Tech Bridge Lead CRM + Accounting - Frontend (single file)
  * React + Tailwind CSS (v4). Talks to server.js (http://localhost:5000/api)
@@ -1835,7 +1836,166 @@ function CloseForm({ lead, act }) {
   );
 }
 
+/* ------------------------------ Payment receipt ----------------------------- */
+
+// Built from the saved payment, so a receipt never creates a second record
+function receiptData(lead, payment) {
+  if (!payment) {
+    const got = lead.payments.reduce((s, p) => s + Number(p.amount || 0), 0);
+    return { no: `DTB-DUE-${lead.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`, paid: got, total: lead.totalAmount, remaining: Math.max(lead.totalAmount - got, 0) };
+  }
+  const list = [...lead.payments].sort((a, b) => a.date.slice(0, 10).localeCompare(b.date.slice(0, 10)));
+  const index = list.findIndex((p) => p.id === payment.id);
+  const paid = list.slice(0, index + 1).reduce((s, p) => s + Number(p.amount || 0), 0);
+  return {
+    no: `DTB-${payment.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`,
+    index: index + 1,
+    paid,
+    total: lead.totalAmount,
+    remaining: Math.max(lead.totalAmount - paid, 0),
+  };
+}
+
+function drawReceipt(lead, payment) {
+  const r = receiptData(lead, payment);
+  const W = 800;
+  const H = 850 + lead.services.length * 36;
+  const c = document.createElement('canvas');
+  c.width = W * 2;
+  c.height = H * 2;
+  const g = c.getContext('2d');
+  g.scale(2, 2);
+  const navy = '#1b2a4a', gold = '#cfa54f', grey = '#64748b';
+  const box = (x, y, w, h, color) => { g.fillStyle = color; g.fillRect(x, y, w, h); };
+  const text = (t, x, y, size = 18, color = navy, weight = 400, align = 'left', max) => {
+    g.font = `${weight} ${size}px Inter, 'Segoe UI', Arial, sans-serif`;
+    g.fillStyle = color;
+    g.textAlign = align;
+    g.fillText(String(t), x, y, max);
+  };
+  const row = (label, value, y, bold) => {
+    text(label, 48, y, 18, bold ? navy : grey, bold ? 700 : 400, 'left', 500);
+    text(value, W - 48, y, 18, navy, bold ? 700 : 500, 'right');
+  };
+  box(0, 0, W, H, '#ffffff');
+  box(0, 0, W, 130, navy);
+  box(0, 130, W, 6, gold);
+  text('Delta Tech Bridge', 48, 68, 32, '#ffffff', 700);
+  text('deltatechbridge.com', 48, 100, 16, gold);
+  text(payment ? 'Payment receipt' : 'Pending payment', W - 48, 68, 24, '#ffffff', 600, 'right');
+  text(r.no, W - 48, 100, 16, gold, 600, 'right');
+
+  text(payment ? 'Received from' : 'Due from', 48, 185, 15, grey);
+  text(lead.name, 48, 214, 24, navy, 700, 'left', 450);
+  text([lead.company, lead.phone].filter(Boolean).join(', '), 48, 240, 16, grey, 400, 'left', 450);
+  text('Date', W - 48, 185, 15, grey, 400, 'right');
+  text(fmtDate(payment ? payment.date : new Date().toISOString()), W - 48, 214, 20, navy, 600, 'right');
+
+  box(48, 270, W - 96, 110, '#fbf7ea');
+  box(48, 270, 6, 110, gold);
+  text(payment ? 'Amount received' : 'Amount pending', 76, 308, 16, grey);
+  text(money(payment ? payment.amount : r.remaining), 76, 352, 38, navy, 700);
+  const method = payment?.accountId === 'acc-bank' ? 'Bank' : 'Cash';
+  text(payment ? `Paid by ${method}, payment ${r.index} of ${lead.payments.length}` : 'Not yet received', W - 72, 330, 16, grey, 400, 'right');
+
+  let y = 430;
+  text('Services', 48, y, 15, grey);
+  lead.services.forEach((s) => row(s.name, money(s.price), (y += 36)));
+  box(48, (y += 24), W - 96, 1, '#e2e8f0');
+  row('Total amount', money(r.total), (y += 40), true);
+  if (payment) {
+    row('Paid before this receipt', money(r.paid - payment.amount), (y += 36));
+    row('This payment', money(payment.amount), (y += 36));
+  }
+  row('Total paid', money(r.paid), (y += 36), true);
+  box(48, (y += 24), W - 96, 64, r.remaining ? navy : '#047857');
+  text(r.remaining ? 'Remaining balance' : 'Paid in full', 72, y + 41, 20, '#ffffff', 600);
+  text(money(r.remaining), W - 72, y + 41, 24, '#ffffff', 700, 'right');
+  y += 110;
+  if (payment?.note) text(`Note: ${payment.note}`, 48, y, 16, grey, 400, 'left', W - 96);
+  text('Thank you for your business.', W / 2, H - 56, 18, navy, 600, 'center');
+  text(payment ? 'This is a computer generated receipt.' : 'This is a payment reminder, not a receipt.', W / 2, H - 30, 14, grey, 400, 'center');
+  return c;
+}
+
+function ReceiptModal({ lead, payment, onClose }) {
+  const r = receiptData(lead, payment);
+  const [url] = useState(() => drawReceipt(lead, payment).toDataURL('image/png'));
+  const file = `receipt-${r.no}.png`;
+  const digits = phoneDigits(lead.phone);
+  const message = [
+    `Assalam o Alaikum ${lead.name},`,
+    payment
+      ? `Delta Tech Bridge received your payment of ${money(payment.amount)} on ${fmtDate(payment.date)}.`
+      : `This is a friendly reminder that ${money(r.remaining)} is pending with Delta Tech Bridge.`,
+    `Reference: ${r.no}`,
+    `Total: ${money(r.total)}`,
+    `Paid: ${money(r.paid)}`,
+    `Remaining: ${money(r.remaining)}`,
+    'Thank you!',
+  ].join('\n');
+
+  useEffect(() => {
+    const h = (e) => {
+      if (e.key !== 'Escape') return;
+      e.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', h, true);
+    return () => window.removeEventListener('keydown', h, true);
+  }, [onClose]);
+
+  // Phone: share sheet with the image. Computer: copy the image, open the chat, then paste
+  const share = async () => {
+    const bytes = Uint8Array.from(atob(url.split(',')[1]), (ch) => ch.charCodeAt(0));
+    const image = new File([bytes], file, { type: 'image/png' });
+    try {
+      if (/Android|iPhone|iPad/i.test(navigator.userAgent) && navigator.canShare?.({ files: [image] })) {
+        await navigator.share({ files: [image], text: message });
+        return;
+      }
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': image })]);
+      notify.success('Receipt copied. In the WhatsApp chat press Ctrl+V, then Send.');
+      window.open(digits ? `https://wa.me/${digits}` : 'https://web.whatsapp.com', '_blank', 'noopener');
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = file;
+      link.click();
+      notify.success('Receipt downloaded. Attach it in the WhatsApp chat.');
+    }
+  };
+  const print = () => {
+    const w = window.open('', '_blank');
+    if (!w) return;
+    w.document.write(`<title>${r.no}</title><img src="${url}" style="width:100%;max-width:700px">`);
+    w.document.close();
+    const img = w.document.querySelector('img');
+    img.onload = () => w.print();
+  };
+
+  return createPortal(
+    <Modal title={payment ? 'Receipt' : 'Pending payment slip'} subtitle={r.no} onClose={onClose}>
+      <img src={url} alt={`Receipt ${r.no}`} className="w-full rounded-xl border border-slate-200" />
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <button type="button" className={`${btnPrimary} col-span-2`} onClick={share}>Send receipt on WhatsApp</button>
+        {digits ? (
+          <a className={btnGhost} href={`https://wa.me/${digits}?text=${encodeURIComponent(message)}`} target="_blank" rel="noopener noreferrer">Text only</a>
+        ) : (
+          <button type="button" className={btnGhost} disabled>No phone number</button>
+        )}
+        <a className={btnGhost} href={url} download={file}>Download</a>
+        <button type="button" className={btnGhost} onClick={print}>Print</button>
+      </div>
+    </Modal>,
+    document.body
+  );
+}
+
 function ManageDeal({ lead, act }) {
+  const [receipt, setReceipt] = useState(null);
+  const [saving, setSaving] = useState(false);
   const [svc, setSvc] = useState({ name: '', price: '' });
   const [pay, setPay] = useState({ amount: '', note: '', date: todayInput(), accountId: 'acc-cash' });
   const [editSvc, setEditSvc] = useState(null);
@@ -1866,7 +2026,11 @@ function ManageDeal({ lead, act }) {
   };
   const addPayment = async (e) => {
     e.preventDefault();
-    if (await act('/payments', 'POST', pay)) {
+    if (saving) return;
+    setSaving(true);
+    const ok = await act('/payments', 'POST', pay);
+    setSaving(false);
+    if (ok) {
       notify.success('Payment recorded');
       setPay({ amount: '', note: '', date: todayInput(), accountId: pay.accountId });
     }
@@ -1965,7 +2129,7 @@ function ManageDeal({ lead, act }) {
                   </form>
                 </li>
               ) : (
-                <li key={p.id} className="flex items-center justify-between rounded-xl border border-slate-200/70 bg-white px-4 py-2.5 text-sm shadow-sm">
+                <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/70 bg-white px-4 py-2.5 text-sm shadow-sm">
                   <span className="text-slate-600">
                     {fmtDate(p.date)}
                     <span className="mx-2 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">{p.accountId === 'acc-bank' ? 'Bank' : 'Cash'}</span>
@@ -1973,6 +2137,9 @@ function ManageDeal({ lead, act }) {
                   </span>
                   <span className="flex items-center gap-3">
                     <b className="tnum text-emerald-600">{money(p.amount)}</b>
+                    <button type="button" className="rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100" onClick={() => setReceipt(p)}>
+                      Receipt
+                    </button>
                     <button
                       className="rounded-lg p-1 text-slate-300 transition hover:bg-indigo-50 hover:text-indigo-600"
                       onClick={() => setEditPay({ id: p.id, amount: p.amount, date: ymdLocal(new Date(p.date)), accountId: p.accountId || 'acc-cash', note: p.note || '' })}
@@ -2000,9 +2167,10 @@ function ManageDeal({ lead, act }) {
             <PaidIntoSelect value={pay.accountId} onChange={(v) => setPay({ ...pay, accountId: v })} />
           </div>
           <input className={`${inputCls} col-span-8 sm:col-span-2`} placeholder="Note" value={pay.note} onChange={(e) => setPay({ ...pay, note: e.target.value })} />
-          <button className={`${btnPrimary} col-span-4 sm:col-span-1`}>Add</button>
+          <button className={`${btnPrimary} col-span-4 sm:col-span-1`} disabled={saving}>{saving ? '...' : 'Add'}</button>
         </form>
       </div>
+      {receipt && <ReceiptModal lead={lead} payment={receipt} onClose={() => setReceipt(null)} />}
     </div>
   );
 }
@@ -3752,10 +3920,115 @@ function Projects({ refreshKey, onOpen, onChanged }) {
 /*                                  App shell                                  */
 /* ========================================================================== */
 
+/* ------------------------------ Receipts page ------------------------------- */
+
+function Receipts({ refreshKey }) {
+  const [leads, setLeads] = useState([]);
+  const [search, setSearch] = useState('');
+  const [month, setMonth] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [selected, setSelected] = useState(null);
+  const [view, setView] = useState('received');
+
+  useEffect(() => {
+    api('/leads')
+      .then(setLeads)
+      .catch(fail)
+      .finally(() => setLoading(false));
+  }, [refreshKey]);
+
+  const q = search.trim().toLowerCase();
+  const rows = leads
+    .flatMap((lead) => lead.payments.map((payment) => ({ lead, payment, r: receiptData(lead, payment) })))
+    .filter(({ lead, payment, r }) => (!month || ymdLocal(new Date(payment.date)).startsWith(month))
+      && (!q || `${r.no} ${lead.name} ${lead.company} ${lead.phone}`.toLowerCase().includes(q)))
+    .sort((a, b) => b.payment.date.localeCompare(a.payment.date));
+  const received = rows.reduce((s, x) => s + Number(x.payment.amount || 0), 0);
+
+  const due = leads.filter((l) => l.status === 'closed' && l.pending > 0
+    && (!q || `${l.name} ${l.company} ${l.phone}`.toLowerCase().includes(q)));
+  const toggle = (
+    <div className="flex gap-2">
+      {[['received', 'Received'], ['pending', `Pending (${due.length})`]].map(([id, label]) => (
+        <button key={id} type="button" className={view === id ? btnPrimary : btnGhost} onClick={() => setView(id)}>{label}</button>
+      ))}
+    </div>
+  );
+  const modal = selected && <ReceiptModal lead={selected.lead} payment={selected.payment} onClose={() => setSelected(null)} />;
+
+  if (view === 'pending') {
+    return (
+      <div className="space-y-4">
+        {toggle}
+        <input className={`${inputCls} sm:w-72`} placeholder="Search name or phone..." value={search} onChange={(e) => setSearch(e.target.value)} />
+        <p className="text-sm text-slate-500">{money(due.reduce((s, l) => s + l.pending, 0))} pending from {due.length} clients</p>
+        {due.length === 0 ? (
+          <Empty text="No pending payments found." icon="wallet" />
+        ) : (
+          <ul className="space-y-2">
+            {due.map((lead) => (
+              <li key={lead.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/70 bg-white px-4 py-3 text-sm shadow-sm">
+                <div className="min-w-0">
+                  <p className="font-semibold text-slate-900">{lead.name}</p>
+                  <p className="text-xs text-slate-500">Total {money(lead.totalAmount)}, paid {money(lead.paid)}</p>
+                </div>
+                <b className="tnum ml-auto text-amber-600">{money(lead.pending)}</b>
+                <button type="button" className={btnGhost} onClick={() => setSelected({ lead, payment: null })}>Pending slip</button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {modal}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {toggle}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <input className={`${inputCls} sm:w-72`} placeholder="Search name, phone, receipt no..." value={search} onChange={(e) => setSearch(e.target.value)} />
+        <input type="month" className={`${inputCls} sm:w-48`} value={month} onChange={(e) => setMonth(e.target.value)} aria-label="Month" />
+        <div className="sm:ml-auto">
+          <ExportButton
+            name="receipts"
+            head={['Receipt', 'Date', 'Client', 'Phone', 'Amount', 'Total', 'Paid to date', 'Remaining']}
+            rows={rows.map(({ lead, payment, r }) => [r.no, ymdLocal(new Date(payment.date)), lead.name, lead.phone, payment.amount, r.total, r.paid, r.remaining])}
+          />
+        </div>
+      </div>
+      <p className="text-sm text-slate-500">{rows.length} receipts, {money(received)} received</p>
+      {loading ? (
+        <Spinner />
+      ) : rows.length === 0 ? (
+        <Empty text={q || month ? 'No receipt matches this search.' : 'No payments yet. Add a payment to a closed client and its receipt will appear here.'} icon="receipt" />
+      ) : (
+        <ul className="space-y-2">
+          {rows.map(({ lead, payment, r }) => (
+            <li key={`${lead.id}-${payment.id}`} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/70 bg-white px-4 py-3 text-sm shadow-sm">
+              <div className="min-w-0">
+                <p className="font-semibold text-slate-900">{lead.name}</p>
+                <p className="text-xs text-slate-500">{r.no}, {fmtDate(payment.date)}</p>
+              </div>
+              <div className="ml-auto text-right">
+                <p className="tnum font-bold text-emerald-600">{money(payment.amount)}</p>
+                <p className="tnum text-xs text-slate-500">Remaining {money(r.remaining)}</p>
+              </div>
+              <button type="button" className={btnGhost} onClick={() => setSelected({ lead, payment })}>Receipt</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {modal}
+    </div>
+  );
+}
+
 const PAGES = {
   dashboard: { label: 'Dashboard', icon: 'dashboard', sub: "Overview of your leads and today's follow-ups" },
   leads: { label: 'Leads', icon: 'users', sub: 'Add leads, follow up daily, pitch and close' },
   projects: { label: 'Projects', icon: 'briefcase', sub: 'Production board: accepted, in-process and complete projects' },
+  receipts: { label: 'Receipts', icon: 'receipt', sub: 'Every payment received, ready to send on WhatsApp' },
   accounts: { label: 'Accounts', icon: 'book', sub: 'Vouchers, ledgers and financial reports', adminOnly: true },
   settings: { label: 'Settings', icon: 'settings', sub: 'Your account and team' },
 };
@@ -3837,6 +4110,7 @@ function Shell({ user, onLogout }) {
 
         {page === 'dashboard' && <Dashboard user={user} refreshKey={refreshKey} onOpen={setOpenLeadId} />}
         {page === 'leads' && <Leads refreshKey={refreshKey} onOpen={setOpenLeadId} onChanged={onChanged} />}
+        {page === 'receipts' && <Receipts refreshKey={refreshKey} />}
         {page === 'projects' && <Projects refreshKey={refreshKey} onOpen={setOpenLeadId} onChanged={onChanged} />}
         {page === 'accounts' && user.role === 'admin' && <Accounts refreshKey={refreshKey} onChanged={onChanged} onOpenLead={setOpenLeadId} />}
         {page === 'settings' && <Settings user={user} />}
@@ -3845,7 +4119,7 @@ function Shell({ user, onLogout }) {
       {/* Mobile bottom nav */}
       <nav className="fixed inset-x-0 bottom-0 z-30 grid border-t border-slate-200 bg-white/95 backdrop-blur md:hidden" style={{ gridTemplateColumns: `repeat(${nav.length}, minmax(0, 1fr))` }}>
         {nav.map(([id, p]) => (
-          <button key={id} onClick={() => setPage(id)} className={`flex flex-col items-center gap-0.5 py-2.5 text-[11px] font-semibold ${page === id ? 'text-indigo-600' : 'text-slate-400'}`}>
+          <button key={id} onClick={() => setPage(id)} className={`flex flex-col items-center gap-0.5 py-2.5 text-[10px] sm:text-[11px] font-semibold ${page === id ? 'text-indigo-600' : 'text-slate-400'}`}>
             <Icon name={p.icon} className="h-5 w-5" />
             {p.label}
           </button>

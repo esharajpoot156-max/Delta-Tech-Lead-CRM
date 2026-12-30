@@ -779,6 +779,10 @@ app.post('/api/leads', wrap(async (req, res) => {
     closedAt: null,
     lostReason: '',
   };
+  const key = (v) => String(v || '').replace(/\D/g, '').replace(/^(0092|92|0)/, '');
+  const phoneKey = key(lead.phone);
+  const same = phoneKey.length >= 8 && db.leads.find((l) => key(l.phone) === phoneKey);
+  if (same) return res.status(409).json({ error: `This phone number is already saved for ${same.name}` });
   // Optional: add the person straight away as a closed client with a project
   if (req.body.client && typeof req.body.client === 'object') makeClient(lead, req.body.client);
   db.leads.push(lead);
@@ -1007,13 +1011,20 @@ app.post('/api/leads/:id/payments', wrap(async (req, res) => {
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   const amount = num(req.body.amount);
   if (amount <= 0) return res.status(400).json({ error: 'Enter a valid amount' });
-  lead.payments.push({
+  const payment = {
     id: uid(),
     date: req.body.date ? new Date(req.body.date).toISOString() : nowISO(),
     amount,
-    note: req.body.note || '',
+    note: String(req.body.note || ''),
     accountId: ['acc-cash', 'acc-bank'].includes(req.body.accountId) ? req.body.accountId : null,
-  });
+    createdAt: nowISO(),
+  };
+  // Same payment sent again within a minute (double click, slow network)
+  const repeat = lead.payments.some((p) => p.createdAt && Date.now() - new Date(p.createdAt) < 60000
+    && p.amount === amount && p.date.slice(0, 10) === payment.date.slice(0, 10)
+    && p.accountId === payment.accountId && p.note === payment.note);
+  if (repeat) return res.status(409).json({ error: 'This payment was just saved. To record another identical one, wait a minute or change the note.' });
+  lead.payments.push(payment);
   await saveDB(db);
   res.status(201).json(decorate(lead));
 }));
