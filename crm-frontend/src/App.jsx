@@ -1405,7 +1405,7 @@ function LeadFormModal({ lead, onClose, onSaved }) {
         <Field label="Name *">
           <input className={inputCls} value={form.name} onChange={set('name')} required autoFocus />
         </Field>
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="Phone">
             <input className={inputCls} value={form.phone} onChange={set('phone')} />
           </Field>
@@ -1449,7 +1449,7 @@ function LeadFormModal({ lead, onClose, onSaved }) {
                   <Icon name="plus" className="h-4 w-4" /> Add another service
                 </button>
 
-                <div className="grid gap-3 rounded-2xl bg-white p-4 ring-1 ring-inset ring-slate-200 sm:grid-cols-4">
+                <div className="grid grid-cols-1 gap-3 rounded-2xl bg-white p-4 ring-1 ring-inset ring-slate-200 sm:grid-cols-4">
                   <div>
                     <p className="text-xs font-semibold text-slate-500">Total</p>
                     <p className="tnum text-lg font-bold text-slate-900">{money(total)}</p>
@@ -1467,7 +1467,7 @@ function LeadFormModal({ lead, onClose, onSaved }) {
                 </div>
 
                 <SubHeading>Project</SubHeading>
-                <div className="grid gap-4 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <Field label="Project status">
                     <select className={inputCls} value={project.status} onChange={(e) => setProject({ ...project, status: e.target.value })}>
                       {PROJECT_COLUMNS.map((c) => (
@@ -1582,7 +1582,7 @@ function LeadDetail({ id, onClose, onChanged }) {
         </div>
       </div>
 
-      <div className="mb-5 grid gap-3 rounded-2xl bg-slate-50 p-4 text-sm sm:grid-cols-2">
+      <div className="mb-5 grid grid-cols-1 gap-3 rounded-2xl bg-slate-50 p-4 text-sm sm:grid-cols-2">
         {info.map(([icon, val]) => (
           <p key={icon} className="flex items-center gap-2.5 text-slate-700">
             <Icon name={icon} className="h-4 w-4 shrink-0 text-slate-400" />
@@ -1653,7 +1653,7 @@ function FollowUpsTab({ lead, act }) {
             {todayName()} · Follow-up Day {lead.followUpDay}
             {lead.followedUpToday && <span className="ml-2 text-emerald-600">(already logged today)</span>}
           </p>
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <Field label="Outcome">
               <select className={inputCls} value={outcome} onChange={(e) => setOutcome(e.target.value)}>
                 <option value="contacted">Contacted</option>
@@ -1802,7 +1802,7 @@ function CloseForm({ lead, act }) {
           <Icon name="plus" className="h-4 w-4" /> Add another service
         </button>
 
-        <div className="grid gap-3 rounded-2xl bg-slate-50 p-4 sm:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3 rounded-2xl bg-slate-50 p-4 sm:grid-cols-4">
           <div>
             <p className="text-xs font-semibold text-slate-500">Total</p>
             <p className="tnum text-lg font-bold text-slate-900">{money(total)}</p>
@@ -2243,7 +2243,7 @@ function Dashboard({ user, refreshKey, onOpen }) {
         ) : data.dueToday.length === 0 ? (
           <Empty text="All follow-ups are done for today 🎉" icon="check" />
         ) : (
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {data.dueToday.map((l) => (
               <div key={l.id} className={`${cardCls} transition hover:-translate-y-0.5 hover:border-indigo-200 hover:shadow-md`}>
               <button onClick={() => onOpen(l.id)} className="group flex w-full items-center gap-3 p-4 text-left">
@@ -2346,7 +2346,7 @@ function Leads({ refreshKey, onOpen, onChanged }) {
           }
         />
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {leads.map((l) => (
             <div key={l.id} className={`${cardCls} transition hover:-translate-y-0.5 hover:border-indigo-200 hover:shadow-md`}>
               <button onClick={() => onOpen(l.id)} className="block w-full p-4 text-left">
@@ -2511,7 +2511,7 @@ function VoucherFormModal({ voucher, initialType, accounts, onClose, onSaved }) 
           </div>
         )}
 
-        <div className="grid gap-4 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <Field label="Date">
             <input type="date" className={inputCls} value={date} onChange={(e) => setDate(e.target.value)} required />
           </Field>
@@ -2647,7 +2647,7 @@ function VoucherViewModal({ id, onClose, onEdit, onChanged, onOpenLead }) {
         {v.system && <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-500">Auto-generated from lead</span>}
       </div>
 
-      <div className="mb-5 grid gap-3 rounded-2xl bg-slate-50 p-4 text-sm sm:grid-cols-2">
+      <div className="mb-5 grid grid-cols-1 gap-3 rounded-2xl bg-slate-50 p-4 text-sm sm:grid-cols-2">
         <p><span className="text-slate-500">Date:</span> <b>{fmtDate(v.date)}</b></p>
         <p><span className="text-slate-500">Party:</span> <b>{v.party || '—'}</b></p>
         {v.cashAccountName && (
@@ -2765,7 +2765,7 @@ function VouchersTab({ accounts, refreshKey, onChanged, openView, openNew, openE
         />
       </div>
 
-      <div className={`${cardCls} grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5`}>
+      <div className={`${cardCls} grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5`}>
         <Field label="Type">
           <select className={inputCls} value={filters.type} onChange={(e) => setF({ type: e.target.value })}>
             <option value="">All types</option>
@@ -2871,7 +2871,7 @@ function LedgerTab({ accounts, ledgerId, setLedgerId, refreshKey, openView }) {
 
   return (
     <div className="space-y-4">
-      <div className={`${cardCls} grid gap-3 p-4 sm:grid-cols-4`}>
+      <div className={`${cardCls} grid grid-cols-1 gap-3 p-4 sm:grid-cols-4`}>
         <div className="sm:col-span-2">
           <Field label="Account">
             <AccountSelect accounts={accounts} value={ledgerId} onChange={setLedgerId} />
@@ -2984,7 +2984,7 @@ function AccountModal({ account, onClose, onSaved }) {
         <Field label="Account name *">
           <input className={inputCls} value={form.name} onChange={set('name')} required autoFocus />
         </Field>
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="Type">
             <select className={inputCls} value={form.type} onChange={set('type')} disabled={editing}>
               {ACC_TYPES.map((t) => <option key={t} value={t}>{cap(t)}</option>)}
@@ -3250,7 +3250,7 @@ function BalanceSheetTab({ refreshKey }) {
       {!data ? (
         <Spinner />
       ) : (
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div className={`${cardCls} p-6`}>
             <h3 className="mb-3 text-lg font-extrabold text-slate-900">Assets</h3>
             <ReportRows rows={data.assets} />
@@ -3323,7 +3323,7 @@ function OverviewTab({ refreshKey, openNew }) {
         <StatCard label="Lead sales" value={money(sum.totalSales)} icon="users" />
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className={`${cardCls} p-5`}>
           <p className="mb-4 text-sm font-bold text-slate-900">Last 6 months</p>
           <div className="flex h-44 items-end gap-3">
@@ -3549,7 +3549,7 @@ function Settings({ user }) {
           <Field label="Current password">
             <input type="password" className={inputCls} value={pw.currentPassword} onChange={(e) => setPw({ ...pw, currentPassword: e.target.value })} required autoComplete="current-password" maxLength={128} />
           </Field>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label="New password">
               <input type="password" className={inputCls} value={pw.newPassword} onChange={(e) => setPw({ ...pw, newPassword: e.target.value })} required autoComplete="new-password" maxLength={128} />
             </Field>
@@ -3584,7 +3584,7 @@ function Settings({ user }) {
 
           <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Add team member</p>
           <form onSubmit={addMember} className="space-y-3">
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <Field label="Name"><input className={inputCls} value={member.name} onChange={(e) => setMember({ ...member, name: e.target.value })} required /></Field>
               <Field label="Email"><input type="email" className={inputCls} value={member.email} onChange={(e) => setMember({ ...member, email: e.target.value })} required /></Field>
               <Field label="Password"><input type="password" className={inputCls} value={member.password} onChange={(e) => setMember({ ...member, password: e.target.value })} required autoComplete="new-password" maxLength={128} /></Field>
@@ -3730,7 +3730,7 @@ function ProjectModal({ lead, onClose, onSaved, onOpenLead }) {
       )}
 
       <form onSubmit={submit} className="space-y-4">
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="Status">
             <select className={inputCls} value={form.status} onChange={set('status')}>
               {PROJECT_COLUMNS.map((c) => (
@@ -3884,7 +3884,7 @@ function Projects({ refreshKey, onOpen, onChanged }) {
       ) : list.length === 0 && !search ? (
         <Empty text="No projects yet. When a lead is closed, it appears here as Accepted." icon="briefcase" />
       ) : (
-        <div className="grid gap-5 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
           {PROJECT_COLUMNS.map((col) => {
             const items = list.filter((l) => l.project.status === col.id);
             return (
