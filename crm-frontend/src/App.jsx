@@ -1918,9 +1918,11 @@ function drawReceipt(lead, payment) {
   return c;
 }
 
-function ReceiptModal({ lead, payment, onClose }) {
+function ReceiptModal({ lead, payment, onClose, onSave }) {
+  const [edit, setEdit] = useState(null);
+  const [busy, setBusy] = useState(false);
   const r = receiptData(lead, payment);
-  const [url] = useState(() => drawReceipt(lead, payment).toDataURL('image/png'));
+  const url = edit ? '' : drawReceipt(lead, payment).toDataURL('image/png');
   const file = `receipt-${r.no}.png`;
   const digits = phoneDigits(lead.phone);
   const message = [
@@ -1975,6 +1977,54 @@ function ReceiptModal({ lead, payment, onClose }) {
     img.onload = () => w.print();
   };
 
+  const startEdit = () => setEdit({
+    amount: payment.amount,
+    date: ymdLocal(new Date(payment.date)),
+    accountId: payment.accountId || 'acc-cash',
+    note: payment.note || '',
+  });
+  const saveEdit = async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    const ok = await onSave(edit);
+    setBusy(false);
+    if (ok) {
+      setEdit(null);
+      notify.success('Receipt updated. Send it to the client again.');
+    }
+  };
+  const change = (key) => (e) => setEdit({ ...edit, [key]: e.target.value });
+
+  if (edit) {
+    return createPortal(
+      <Modal title="Edit receipt" subtitle={r.no} onClose={onClose}>
+        <form onSubmit={saveEdit} className="space-y-3">
+          <Field label="Amount received">
+            <input type="number" min="1" className={inputCls} value={edit.amount} onChange={change('amount')} required />
+          </Field>
+          <Field label="Date">
+            <input type="date" className={inputCls} value={edit.date} onChange={change('date')} required />
+          </Field>
+          <Field label="Paid into">
+            <select className={inputCls} value={edit.accountId} onChange={change('accountId')}>
+              <option value="acc-cash">Cash</option>
+              <option value="acc-bank">Bank</option>
+            </select>
+          </Field>
+          <Field label="Note">
+            <input className={inputCls} value={edit.note} onChange={change('note')} />
+          </Field>
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" className={btnGhost} onClick={() => setEdit(null)}>Cancel</button>
+            <button className={btnPrimary} disabled={busy}>{busy ? 'Saving...' : 'Save changes'}</button>
+          </div>
+        </form>
+      </Modal>,
+      document.body
+    );
+  }
+
   return createPortal(
     <Modal title={payment ? 'Receipt' : 'Pending payment slip'} subtitle={r.no} onClose={onClose}>
       <img src={url} alt={`Receipt ${r.no}`} className="w-full rounded-xl border border-slate-200" />
@@ -1987,6 +2037,7 @@ function ReceiptModal({ lead, payment, onClose }) {
         )}
         <a className={btnGhost} href={url} download={file}>Download</a>
         <button type="button" className={btnGhost} onClick={print}>Print</button>
+        {payment && <button type="button" className={`${btnGhost} col-span-2`} onClick={startEdit}>Edit receipt</button>}
       </div>
     </Modal>,
     document.body
@@ -2170,7 +2221,14 @@ function ManageDeal({ lead, act }) {
           <button className={`${btnPrimary} col-span-4 sm:col-span-1`} disabled={saving}>{saving ? '...' : 'Add'}</button>
         </form>
       </div>
-      {receipt && <ReceiptModal lead={lead} payment={receipt} onClose={() => setReceipt(null)} />}
+      {receipt && (
+        <ReceiptModal
+          lead={lead}
+          payment={lead.payments.find((p) => p.id === receipt.id) || receipt}
+          onClose={() => setReceipt(null)}
+          onSave={(form) => act(`/payments/${receipt.id}`, 'PUT', form)}
+        />
+      )}
     </div>
   );
 }
@@ -3954,7 +4012,25 @@ function Receipts({ refreshKey }) {
       ))}
     </div>
   );
-  const modal = selected && <ReceiptModal lead={selected.lead} payment={selected.payment} onClose={() => setSelected(null)} />;
+  const current = selected && (leads.find((l) => l.id === selected.lead.id) || selected.lead);
+  const saveSelected = async (form) => {
+    try {
+      const updated = await api(`/leads/${current.id}/payments/${selected.payment.id}`, { method: 'PUT', body: form });
+      setLeads((all) => all.map((l) => (l.id === updated.id ? updated : l)));
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  };
+  const modal = selected && (
+    <ReceiptModal
+      lead={current}
+      payment={selected.payment && (current.payments.find((p) => p.id === selected.payment.id) || selected.payment)}
+      onClose={() => setSelected(null)}
+      onSave={saveSelected}
+    />
+  );
 
   if (view === 'pending') {
     return (
